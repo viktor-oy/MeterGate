@@ -10,7 +10,7 @@
   },
   "scripts": {
     "build": "nest build",
-    "start": "node dist/main.js",
+    "start": "node dist/src/controlplane/main.js",
     "start:dev": "nest start --watch",
     "lint": "eslint \"src/**/*.ts\" \"tests/**/*.ts\"",
     "format": "prettier --write \"**/*.{ts,tsx,js,json,md,yml,yaml,css,graphql,php}\"",

@@ -64,7 +64,7 @@ export class MeterGateConfigService {
   private readonly config: MeterGateConfig;
 
   constructor() {
-    const path = process.env.METERGATE_CONFIG_PATH ?? 'config/metergate.yml';
+    const path = process.env.METERGATE_CONFIG_PATH ?? 'infra/metergate.yml';
     const raw = load(readFileSync(path, 'utf8'));
     this.config = configSchema.parse(raw) as MeterGateConfig;
   }
