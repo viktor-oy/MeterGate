@@ -4,7 +4,6 @@ import { ApolloDriver, ApolloDriverConfig } from '@nestjs/apollo';
 import { L1CacheService } from './cache/l1-cache.service';
 import { MeterGateConfigService } from './config/metergate-config.service';
 import { HealthController } from './http/health.controller';
-import { ProviderController } from './http/provider.controller';
 import { RequestIdMiddleware } from './http/request-id.middleware';
 import { ApiKeyHashService } from './keys/api-key-hash.service';
 import { OtelService } from './observability/otel.service';
@@ -19,7 +18,7 @@ import { ApiKeyRepository } from './tenants/api-key.repository';
 import { PrismaService } from './tenants/prisma.service';
 
 @Module({
-  controllers: [HealthController, ProviderController, ProxyController],
+  controllers: [HealthController, ProxyController],
   providers: [
     MeterGateConfigService,
     L1CacheService,
