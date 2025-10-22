@@ -45,6 +45,7 @@ const configSchema = z.object({
     z.string(),
     z.object({
       displayName: z.string().min(1),
+      shardCount: z.number().int().positive().default(1),
       groups: z.record(
         z.string(),
         z.object({
