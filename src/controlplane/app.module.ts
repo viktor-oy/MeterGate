@@ -12,9 +12,11 @@ import { StructuredLoggerService } from './observability/structured-logger.servi
 import { RedisService } from './redis/redis.service';
 import { PrismaService } from './tenants/prisma.service';
 import { CacheSyncService } from './sync/cache-sync.service';
+import { TenantController } from './tenants/tenant.controller';
+import { ApiKeyController } from './keys/api-key.controller';
 
 @Module({
-  controllers: [HealthController],
+  controllers: [HealthController, TenantController, ApiKeyController],
   providers: [
     MeterGateConfigService,
     ApiKeyHashService,
@@ -29,7 +31,7 @@ import { CacheSyncService } from './sync/cache-sync.service';
     GraphQLModule.forRoot<ApolloDriverConfig>({
       driver: ApolloDriver,
       autoSchemaFile: true,
-      playground: true,
+      playground: process.env.NODE_ENV !== 'production',
       path: '/graphql',
     }),
     ScheduleModule.forRoot()
