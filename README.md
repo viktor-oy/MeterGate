@@ -138,4 +138,13 @@ make test
   *(Note: You can use the Swagger UI to interactively test the system by dynamically provisioning new Tenants and API Keys).*
 - **OpenAPI JSON:** [http://localhost:3000/docs-json](http://localhost:3000/docs-json)
 - **GraphQL Playground:** [http://localhost:3000/graphql](http://localhost:3000/graphql)
+### Observability
 
+- **Prometheus Metrics:** [http://localhost:6060/metrics](http://localhost:6060/metrics) (Exposed by the Go Data Plane)
+- **Go pprof Profiling:** [http://localhost:6060/debug/pprof](http://localhost:6060/debug/pprof) (Exposed by the Go Data Plane)
+- **Grafana Dashboard:** [http://localhost:3001](http://localhost:3001) (Default Credentials: admin / admin)
+
+To populate the Grafana dashboard with traffic, run the simple load generator:
+```bash
+make test-telemetry
+```

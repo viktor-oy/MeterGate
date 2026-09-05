@@ -70,3 +70,16 @@ test-intg: test-cp-intg test-dp-intg
 smoke-test: infra-deps-up
 	@echo "Running smoke tests..."
 	./tests/smoke/smoke.sh
+
+TEST_API_KEY ?= $(shell node -e "console.log(require('./seed.json').apiKey.plaintext)")
+TEST_HEADER_NAME ?= x-api-key
+
+test-telemetry:
+	@echo "Running simple load generator to populate telemetry dashboard..."
+	@for i in {1..50}; do \
+		curl -s -o /dev/null -w "Req 1: %{http_code} " -H "$(TEST_HEADER_NAME): $(TEST_API_KEY)" http://localhost:8080/graphql; \
+		curl -s -o /dev/null -w "Req 2: %{http_code} " -H "$(TEST_HEADER_NAME): $(TEST_API_KEY)" http://localhost:8080/tickets; \
+		curl -s -o /dev/null -w "Req 3: %{http_code}\n" http://localhost:8080/graphql; \
+		sleep 0.1; \
+	done
+	@echo "Load generation complete. Check Grafana at http://localhost:3000 (admin:admin)"
