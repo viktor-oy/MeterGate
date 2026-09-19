@@ -50,7 +50,7 @@ CP_PID=$!
 
 echo "Starting Data Plane..."
 # We pass environment variables so data plane runs on its dedicated port
-cd src/dataplane && METERGATE_PORT=$DP_PORT METERGATE_CONFIG_PATH="../../infra/metergate.yml" REDIS_HOST="localhost:6379" mise x -- go run cmd/dataplane/main.go &
+cd src/dataplane && METERGATE_PORT=$DP_PORT METERGATE_CONFIG_PATH="../../infra/metergate.yml" REDIS_HOST="localhost:6379" METERGATE_KEY_HASH_SECRET="local-demo-secret-change-me" mise x -- go run cmd/dataplane/main.go &
 DP_PID=$!
 
 echo ""

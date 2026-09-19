@@ -33,6 +33,7 @@ services:
       - REDIS_HOST=redis
       - METERGATE_CONFIG_PATH=/app/config/metergate.yml
       - DISABLE_ZERO_ALLOC=false
+      - METERGATE_KEY_HASH_SECRET=${METERGATE_KEY_HASH_SECRET:-local-demo-secret-change-me}
     volumes:
       - ../config:/app/config:ro
     ports:

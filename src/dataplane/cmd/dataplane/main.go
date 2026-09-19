@@ -51,9 +51,13 @@ func main() {
 	}
 
 	// Initialize components
-	l1Cache := cache.NewL1Cache()
+	l1Cache := cache.NewL1Cache(cfg.Cache.L1.ApiKeyTtlSeconds)
 	rateLimiter := policy.NewRateLimiter(redisClient)
-	engine := policy.NewCoreEngine(cfg, l1Cache, rateLimiter, redisClient)
+	engine, err := policy.NewCoreEngine(cfg, l1Cache, rateLimiter, redisClient)
+	if err != nil {
+		slog.Error("Failed to initialize CoreEngine", "error", err)
+		os.Exit(1)
+	}
 
 	// Track servers for graceful shutdown
 	var servers []*http.Server
@@ -92,8 +96,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// Start background aggregator
-	rateLimiter.StartBackgroundAggregator(ctx, 1)
+	// Start background aggregator and sweepers
+	rateLimiter.StartBackgroundAggregator(ctx)
+	l1Cache.StartSweeper(ctx)
 
 	// Start internal diagnostics server on :6060 (Liveness probe logic here)
 	go func() {

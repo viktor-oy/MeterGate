@@ -23,7 +23,7 @@ graph TB
         subgraph "MeterGate Data Plane (Go)"
             HANDLER["net/http Handler<br/>Proxy & /v1/check"]
             POLICY["Policy Engine<br/>(Zero-Alloc Hot Path)"]
-            L1["L1 Sharded Map<br/>(atomic.Pointer swap)"]
+            L1["L1 Sharded Map"]
             RL["Rate Limiter<br/>(atomic counters + Redis)"]
         end
 
