@@ -12,7 +12,6 @@ done
 CP_PORT=3000
 DP_PORT=8080
 
-
 if [ "$OVERRIDE" -eq 1 ]; then
     echo "Checking and terminating processes on required ports..."
     # Nuke any orphaned parent watcher processes (the Hydra problem)
@@ -45,6 +44,7 @@ make infra-deps-up
 
 echo "Starting Control Plane..."
 export DATABASE_URL="postgresql://metergate:metergate@localhost:5432/metergate?schema=public"
+export METERGATE_PORT=$CP_PORT
 mise x -- npm run start:dev &
 CP_PID=$!
 
