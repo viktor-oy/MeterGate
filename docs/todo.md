@@ -1,0 +1,19 @@
+
+- ensure properly validation of various object/arr sizes relative to various shard counts e.g ExpiredShards(which acts as a bit arr) can hold a max of 64 shards. i.e. Validate ShardCount ≤ 64 at config load in the control plane (zod) and the data plane, since ExpiredShards is a uint64 bitmask.
+- Add dynamic ActiveDivisor and ActiveShardCount to AggregatorState (and update Track() lock-free double-checked write path) to detect mid-flight plan window reconfigurations, flush old window keys upon divisor change, and prevent cross-window rate limit desynchronization.
+- ensure MGET sharded cluster is supported, which includes ensuring MGET commands don't cross slots which would result in errors. i.e Replace the multi-shard MGET in aggregator.go with a pipeline of per-key GETs (go-redis splits pipelines per node), keeping redis.Nil as zero and treating other errors as read failures. Add an integration test against the 3-shard Redis Cluster compose topology with ShardCount > 1.
+- parameterize state.IdleTicks max value upon which eviction occurs
+- ensure various cleanup routines vary their interval based on current req/sec load
+- necessary src/controlplane/observability?
+- Network Partition Chaos Test (Toxiproxy/Pumba): Prove Quorum write-fencing (min-replicas-to-write: 1) prevents split-brain writes during an isolated AZ partition.
+- Rewrite NestJS Intg tests as true binary blackbox tests (start service via CLI instead of using NestJS testing module)
+- add e2e tests
+- Probabilistic Sampling: Let the Data Plane use probabilistic sampling (e.g. 1%) when building OTLP JSON telemetry batches.
+- Dynamic Plan Creation: Add API/GraphQL endpoints so admins can dynamically create/edit Tenant Plans at runtime (move away from static metergate.yml).
+- API Key Generation: Add API/GraphQL endpoints so clients can generate and revoke API keys dynamically.
+- verbose option for makefile tests cmds , for clean printing when verbose=0
+- should -race be used?
+- apikey/tenant blacklisting
+- use resilient and livesness/readiness probe tracked sdk/network handles(e.g. redisConn)
+- Prevent tenant/apikey duplicates
+- IP consideration
