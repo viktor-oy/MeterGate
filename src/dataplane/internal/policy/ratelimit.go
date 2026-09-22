@@ -41,10 +41,11 @@ type sumShard struct {
 }
 
 type ActiveTarget struct {
-	TenantID   string
-	RouteID    string
-	ShardCount int
-	Divisor    int64
+	TenantID         string
+	RouteID          string
+	ShardCount       int
+	Divisor          int64
+	LastActiveWindow int64
 }
 
 func NewRateLimiter(client redis.UniversalClient) *RateLimiter {
@@ -75,31 +76,33 @@ func (rl *RateLimiter) getShardIndex(tenantID, routeID string) uint32 {
 	return hash % uint32(len(rl.targetShards))
 }
 
-// Track dynamically tracks targets for the aggregator.
+// Track dynamically tracks targets and marks the current window active for the aggregator.
 func (rl *RateLimiter) Track(tenantID, routeID string, shardCount int, divisor int64) {
+	window := time.Now().Unix() / divisor
 	key := TargetKey{TenantID: tenantID, RouteID: routeID}
 	shard := rl.targetShards[rl.getShardIndex(tenantID, routeID)]
 
 	// FAST PATH (Lock-Free Read): Double-Checked Locking implementation to completely avoid
 	// Mutex contention and interface boxing allocations on the hot path.
 	shard.RLock()
-	_, exists := shard.data[key]
+	target, exists := shard.data[key]
 	shard.RUnlock()
 
-	if exists {
-		// PERF OPTIMIZATION: Key exists! Exit instantly. No locks, no heap allocations.
+	if exists && target.LastActiveWindow == window {
+		// PERF OPTIMIZATION: Key exists and current window is already marked active! Exit instantly.
 		return
 	}
 
-	// SLOW PATH (Write Lock): Only hit on the very first request for a new tenant route.
+	// SLOW PATH (Write Lock): Only hit on the first request of a window for this tenant route.
 	shard.Lock()
 	// Double-check just in case another goroutine wrote it while we escalated locks
-	if _, exists := shard.data[key]; !exists {
+	if existing, ok := shard.data[key]; !ok || existing.LastActiveWindow < window {
 		shard.data[key] = ActiveTarget{
-			TenantID:   tenantID,
-			RouteID:    routeID,
-			ShardCount: shardCount,
-			Divisor:    divisor,
+			TenantID:         tenantID,
+			RouteID:          routeID,
+			ShardCount:       shardCount,
+			Divisor:          divisor,
+			LastActiveWindow: window,
 		}
 	}
 	shard.Unlock()

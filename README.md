@@ -81,11 +81,15 @@ The system uses Zod schemas to validate `infra/metergate.yml` at boot time. If a
 
 To guarantee environment reproducibility, we use `mise` to lock Node.js and Go compiler versions in `.mise.toml`. The `Makefile` dynamically injects `mise x --` into all build/test commands. This is a principal-level safeguard: it ensures developers inherently use the correct runtimes if `mise` is installed, while gracefully degrading to global tooling if it is not, avoiding hard vendor lock-in.
 
-### 6. Two-Tier Quota Aggregation
+### 6. Two-Tier Quota Aggregation & Zero-Allocation TTL Pipeline
 
 To avoid blocking the Go Data Plane hot-path on Redis roundtrips for global rate limit sums, we implemented a Two-Tier system:
-1. **Tier 1 (Fast-Path)**: The Data Plane evaluates limits purely against an extremely fast, zero-allocation local L1 cache (`sync.Map`), ensuring latency stays in the sub-millisecond range. It also fires non-blocking `INCR` commands via connection pools.
-2. **Tier 2 (Background Sync)**: An asynchronous background goroutine periodically (`100ms`) aggregates the global sum of all traffic across the salt buckets (`shard_0`..`shard_N`) using Redis `MGET`, and updates the L1 cache.
+1. **Tier 1 (Fast-Path Hot Loop)**: The Data Plane evaluates limits purely against a cache-line padded, 32-sharded local L1 memory store (`sumShards`), ensuring quota decisions complete in sub-millisecond time with zero network I/O. It then fires an atomic `INCR` to a randomly chosen salt bucket in Redis using pooled byte buffers (`sync.Pool`), guaranteeing zero heap allocations on the hot path.
+2. **Tier 2 (Background Sync & Asynchronous TTL Pipeline)**: An asynchronous background worker polls every `100ms`:
+   - Aggregates the global sum across all salt buckets (`shard_0`..`shard_N`) and publishes the authoritative count to the local L1 cache.
+   - **Out-of-Band TTL Pipeline**: Setting key expiration on the hot path via `EXPIRE` or Lua scripts violates zero-allocation constraints due to `go-redis` pipeline/interface heap boxing. Instead, the background aggregator detects newly active salt shards and pipelines `EXPIRE` commands out-of-band. An in-memory bitmask (`ExpiredShards uint64`) ensures each active shard receives an idempotent `EXPIRE` at most once per time window.
+   - **Memory Leak Protection**: Inactive routes with 60 consecutive seconds of zero traffic (600 idle ticks) are automatically evicted from `targetShards`, `sumShards`, and the aggregator's thread-local `shadowMap`, eliminating memory leaks for ephemeral tenants. Eviction re-checks the target under the write lock, so a route re-registered by a request after the aggregator's snapshot is never evicted (which would leave that request's key without a TTL).
+   - **Rollover Sweep Retention**: Pending previous-window `EXPIRE` sweeps (`PrevExpireWindows`) are cleared only for targets whose sweep was actually in the pipeline that succeeded. A target skipped for a tick because its Redis read failed keeps its pending sweep, instead of having it wiped by another target's successful pipeline.
 
 
 
