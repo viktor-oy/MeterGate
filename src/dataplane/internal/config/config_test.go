@@ -3,6 +3,7 @@ package config_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/config"
@@ -80,3 +81,36 @@ proxy:
 }
 
 
+
+func TestRedisPoolConfigFromEnv(t *testing.T) {
+	t.Run("defaults keep a warm floor of half the pool", func(t *testing.T) {
+		t.Setenv("REDIS_POOL_SIZE", "")
+		t.Setenv("REDIS_MIN_IDLE_CONNS", "")
+		cfg, err := config.RedisPoolConfigFromEnv()
+		assert.NoError(t, err)
+		assert.Equal(t, 10*runtime.GOMAXPROCS(0), cfg.PoolSize)
+		assert.Equal(t, cfg.PoolSize/2, cfg.MinIdleConns)
+	})
+	t.Run("explicit values", func(t *testing.T) {
+		t.Setenv("REDIS_POOL_SIZE", "80")
+		t.Setenv("REDIS_MIN_IDLE_CONNS", "64")
+		cfg, err := config.RedisPoolConfigFromEnv()
+		assert.NoError(t, err)
+		assert.Equal(t, config.RedisPoolConfig{PoolSize: 80, MinIdleConns: 64}, cfg)
+	})
+	t.Run("min idle may be disabled", func(t *testing.T) {
+		t.Setenv("REDIS_POOL_SIZE", "")
+		t.Setenv("REDIS_MIN_IDLE_CONNS", "0")
+		cfg, err := config.RedisPoolConfigFromEnv()
+		assert.NoError(t, err)
+		assert.Equal(t, 0, cfg.MinIdleConns)
+	})
+	for _, tc := range []struct{ pool, minIdle string }{{"0", ""}, {"abc", ""}, {"10", "11"}, {"10", "-1"}} {
+		t.Run("rejects pool="+tc.pool+" minIdle="+tc.minIdle, func(t *testing.T) {
+			t.Setenv("REDIS_POOL_SIZE", tc.pool)
+			t.Setenv("REDIS_MIN_IDLE_CONNS", tc.minIdle)
+			_, err := config.RedisPoolConfigFromEnv()
+			assert.Error(t, err)
+		})
+	}
+}
