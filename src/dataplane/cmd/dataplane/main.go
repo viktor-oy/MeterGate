@@ -49,6 +49,7 @@ func main() {
 	if disableZeroAlloc {
 		slog.Warn("DISABLE_ZERO_ALLOC chaos flag is ENABLED. sync.Pool is bypassed.")
 	}
+	telemetry.DataplaneInfo.WithLabelValues(strconv.FormatBool(disableZeroAlloc)).Set(1)
 
 	// Initialize components
 	l1Cache := cache.NewL1Cache(cfg.Cache.L1.ApiKeyTtlSeconds)

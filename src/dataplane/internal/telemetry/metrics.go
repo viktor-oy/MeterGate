@@ -52,3 +52,11 @@ var (
 		Help: "Total number of cache operations",
 	}, []string{"cache_level", "result"})
 )
+
+// DataplaneInfo is a constant-1 "info" metric (Prometheus build_info pattern) exposing runtime flags
+// on the internal metrics port, so tooling such as the load test can verify how the Data Plane was
+// started without reaching into its process environment.
+var DataplaneInfo = promauto.NewGaugeVec(prometheus.GaugeOpts{
+	Name: "metergate_dataplane_info",
+	Help: "Data Plane runtime flags; the value is always 1",
+}, []string{"disable_zero_alloc"})
