@@ -167,3 +167,20 @@ To populate the Grafana dashboard with traffic, run the simple load generator:
 ```bash
 make test-telemetry
 ```
+
+### Load Testing & SLO Validation
+
+`make load-test` drives sustained traffic at the Data Plane (`scripts/benchmark/loadtest.go`) and validates the SLOs from `infra/prometheus/prometheus-alerts.yaml` (policy eval P99 < 5ms, Redis `INCR` P99 < 10ms). The API key is read from `seed.json` automatically.
+
+```bash
+make load-test                                   # 3000 QPS for 30s, 50 workers
+make load-test QPS=5000 DURATION=60s CONCURRENCY=100
+make load-test CHAOS=true                        # see "Organic Chaos Engineering" above
+```
+Short names (`QPS`, `DURATION`, `CONCURRENCY`, `CHAOS`) and `LOAD_TEST_*` names are both accepted. The report prints to the terminal and is written to `docs/benchmark_report.md` (`--report=` to change or skip). How to read it:
+- **SLOs cover this run only.** The Data Plane's histograms are cumulative since boot, so the tool scrapes `/metrics` before and after the run and uses the difference. Each SLO line shows the interpolated P99, the bucket it lies in, and the sample count `n`. Zero samples is reported as **NO DATA** and fails the exit code, rather than passing as P99 = 0.
+- **Offered load is honest.** A 1ms pacer computes how many requests are owed from elapsed time. When every worker is busy, owed requests are counted as **Skipped (busy)** and a warning says the generator, not the Data Plane, is the limit. Raise `CONCURRENCY` or lower `QPS`.
+- **Every outcome is counted:** 200, 429, 401/403, other status codes (e.g. 502 when the upstream is unreachable) and **No response** (transport errors, with the first error message).
+- Response bodies are drained so connections are reused. Without that, every request opens a new TCP connection and macOS runs out of ephemeral ports (~16k) within seconds.
+- With the demo `free` plan (6 requests/minute) almost every request is a 429, so very few requests reach Redis `INCR`: its P99 then rests on a few dozen samples taken in bursts at each window start.
+  

@@ -23,7 +23,7 @@ endif
 
 COMPOSE_ARGS := -f $(INFRA_COMPOSE) -f infra/docker-compose.common.yml
 
-.PHONY: help test test-unit test-intg test-cp test-dp smoke-test infra-up infra-deps-up infra-down infra-deps-down db-migrate-dev db-migrate-deploy dev test-telemetry
+.PHONY: help test test-unit test-intg test-cp test-dp smoke-test infra-up infra-deps-up infra-down infra-deps-down db-migrate-dev db-migrate-deploy dev test-telemetry load-test
 
 help:
 	@printf '%s\n' "MeterGate targets: test test-unit test-intg test-cp test-dp smoke-test infra-up infra-deps-up infra-down infra-deps-down db-migrate-dev db-migrate-deploy"
@@ -102,4 +102,26 @@ test-telemetry:
 		curl -s -o /dev/null -w "Req 3: %{http_code}\n" http://localhost:8080/graphql; \
 		sleep 0.1; \
 	done
-	@echo "Load generation complete. Check Grafana at http://localhost:3000 (admin:admin)"
+	@echo "Load generation complete. Check Grafana at http://localhost:3001 (admin:admin)"
+
+# Parameterised load / stress test.
+# Sustains configurable QPS against the Data Plane and validates SLOs from prometheus-alerts.yaml.
+# API key is auto-read from seed.json when not supplied (same approach as test-telemetry).
+# Short names (QPS, DURATION, CONCURRENCY, CHAOS) and LOAD_TEST_* names are both accepted.
+#   make load-test                              # M3-safe defaults: 3000 QPS for 30s, 50 workers
+#   make load-test QPS=5000 DURATION=60s        # Custom run
+#   make load-test CHAOS=true                   # Needs DP with DISABLE_ZERO_ALLOC=true (offers y/N restart of make dev); breach does not fail exit code
+LOAD_TEST_QPS         ?= $(or $(QPS),3000)
+LOAD_TEST_DURATION    ?= $(or $(DURATION),30s)
+LOAD_TEST_CONCURRENCY ?= $(or $(CONCURRENCY),50)
+LOAD_TEST_API_KEY     ?= $(shell node -e "try{console.log(require('./seed.json').apiKey.plaintext)}catch(e){}" 2>/dev/null)
+LOAD_TEST_CHAOS       ?= $(or $(CHAOS),false)
+
+load-test:
+	@echo "Running MeterGate load test (QPS=$(LOAD_TEST_QPS), duration=$(LOAD_TEST_DURATION), concurrency=$(LOAD_TEST_CONCURRENCY), chaos=$(LOAD_TEST_CHAOS))..."
+	$(MISE_EXEC)go run scripts/benchmark/loadtest.go \
+		--qps=$(LOAD_TEST_QPS) \
+		--duration=$(LOAD_TEST_DURATION) \
+		--concurrency=$(LOAD_TEST_CONCURRENCY) \
+		--chaos=$(LOAD_TEST_CHAOS) \
+		$(if $(LOAD_TEST_API_KEY),--api-key=$(LOAD_TEST_API_KEY),)

@@ -19,3 +19,4 @@ pkg/
 bin/
 go.work
 go.work.sum
+docs/benchmark_report.md
