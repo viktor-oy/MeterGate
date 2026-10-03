@@ -161,7 +161,7 @@ make test
 
 - **Prometheus Metrics:** [http://localhost:6060/metrics](http://localhost:6060/metrics) (Exposed by the Go Data Plane)
 - **Go pprof Profiling:** [http://localhost:6060/debug/pprof](http://localhost:6060/debug/pprof) (Exposed by the Go Data Plane)
-- **Grafana Dashboard:** [http://localhost:3001](http://localhost:3001) (Default Credentials: admin / admin)
+- **Grafana Dashboard:** [http://localhost:3001](http://localhost:3001) (Default Credentials: admin / admin). Panels: **GC & Allocation Pressure vs. Policy Latency (P99)**, **Policy Eval vs. Upstream Latency (P99)**, **Go Runtime: Heap Allocation**, **Redis L2 Latency (P99)**, **Data Plane Throughput (QPS)** and **Cache Operations Rate**. Every panel declares its unit (seconds, bytes, bytes/s, % of wall clock, requests/s, ops/s). The two latency panels use a log10 scale so microsecond policy evaluations and second-scale upstream calls are readable together, and dashed lines mark the SLOs (policy eval 5ms, Redis `INCR` 10ms).
 
 To populate the Grafana dashboard with traffic, run the simple load generator:
 ```bash

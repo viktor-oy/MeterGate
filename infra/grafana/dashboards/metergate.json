@@ -14,7 +14,10 @@
         "includeAll": true,
         "multi": true,
         "allValue": ".*",
-        "current": { "text": "All", "value": "$__all" }
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
       },
       {
         "name": "route_id",
@@ -24,7 +27,10 @@
         "includeAll": true,
         "multi": true,
         "allValue": ".*",
-        "current": { "text": "All", "value": "$__all" }
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
       },
       {
         "name": "plan",
@@ -34,26 +40,128 @@
         "includeAll": true,
         "multi": true,
         "allValue": ".*",
-        "current": { "text": "All", "value": "$__all" }
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
       }
     ]
   },
   "panels": [
     {
       "type": "timeseries",
-      "title": "Data Plane Throughput (QPS)",
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "title": "GC & Allocation Pressure vs. Policy Latency (P99)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "axisPlacement": "left",
+            "axisLabel": "P99 latency"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "P99 Policy Eval Latency"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 0.005
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "custom.thresholdsStyle",
+                "value": {
+                  "mode": "dashed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "GC Pause Time (% of wall clock)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "GC pause"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Heap Allocation Rate"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "Bps"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "Allocation rate"
+              }
+            ]
+          }
+        ]
+      },
       "targets": [
         {
-          "expr": "sum(rate(metergate_policy_decisions_total{instance=~\"$instance\", route_id=~\"$route_id\", plan=~\"$plan\"}[1m])) by (decision, reason)",
-          "legendFormat": "{{decision}} - {{reason}}"
+          "expr": "histogram_quantile(0.99, sum(rate(metergate_policy_eval_duration_seconds_bucket{instance=~\"$instance\", route_id=~\"$route_id\", plan=~\"$plan\"}[1m])) by (le))",
+          "legendFormat": "P99 Policy Eval Latency"
+        },
+        {
+          "expr": "rate(go_gc_duration_seconds_sum{instance=~\"$instance\"}[1m])",
+          "legendFormat": "GC Pause Time (% of wall clock)"
+        },
+        {
+          "expr": "rate(go_memstats_alloc_bytes_total{instance=~\"$instance\"}[1m])",
+          "legendFormat": "Heap Allocation Rate"
         }
       ]
     },
     {
       "type": "timeseries",
-      "title": "Policy Evaluation Latency (P99)",
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "title": "Policy Eval vs. Upstream Latency (P99)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
       "targets": [
         {
           "expr": "histogram_quantile(0.99, sum(rate(metergate_policy_eval_duration_seconds_bucket{instance=~\"$instance\", route_id=~\"$route_id\", plan=~\"$plan\"}[1m])) by (le))",
@@ -63,40 +171,186 @@
           "expr": "histogram_quantile(0.99, sum(rate(metergate_proxy_upstream_duration_seconds_bucket{instance=~\"$instance\", route_id=~\"$route_id\", plan=~\"$plan\"}[1m])) by (le))",
           "legendFormat": "P99 Upstream API Latency"
         }
-      ]
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "scaleDistribution": {
+              "type": "log",
+              "log": 10
+            },
+            "axisLabel": "P99 latency (log)"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "P99 Policy Latency"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 0.005
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "custom.thresholdsStyle",
+                "value": {
+                  "mode": "dashed"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Go Runtime: Heap Allocation",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "targets": [
+        {
+          "expr": "go_memstats_heap_alloc_bytes{instance=~\"$instance\"}",
+          "legendFormat": "Heap Allocated"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "axisLabel": "Heap in use"
+          }
+        },
+        "overrides": []
+      }
     },
     {
       "type": "timeseries",
       "title": "Redis L2 Latency (P99)",
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
       "targets": [
         {
           "expr": "histogram_quantile(0.99, sum(rate(metergate_redis_operation_duration_seconds_bucket{instance=~\"$instance\"}[1m])) by (le, operation))",
           "legendFormat": "P99 Redis {{operation}}"
         }
-      ]
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "scaleDistribution": {
+              "type": "log",
+              "log": 10
+            },
+            "axisLabel": "P99 latency (log)"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "P99 Redis INCR"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 0.01
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "custom.thresholdsStyle",
+                "value": {
+                  "mode": "dashed"
+                }
+              }
+            ]
+          }
+        ]
+      }
     },
     {
       "type": "timeseries",
-      "title": "Cache Operations (Hit Rate)",
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "title": "Data Plane Throughput (QPS)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(metergate_policy_decisions_total{instance=~\"$instance\", route_id=~\"$route_id\", plan=~\"$plan\"}[1m])) by (decision, reason)",
+          "legendFormat": "{{decision}} - {{reason}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "axisLabel": "Decisions / s"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Cache Operations Rate",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
       "targets": [
         {
           "expr": "sum(rate(metergate_cache_operations_total{instance=~\"$instance\"}[1m])) by (cache_level, result)",
           "legendFormat": "{{cache_level}} {{result}}"
         }
-      ]
-    },
-    {
-      "type": "timeseries",
-      "title": "Go Runtime: Heap Allocation",
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
-      "targets": [
-        {
-          "expr": "go_memstats_heap_alloc_bytes{instance=~\"$instance\"}",
-          "legendFormat": "Heap Allocated (Bytes)"
-        }
-      ]
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "axisLabel": "Operations / s"
+          }
+        },
+        "overrides": []
+      }
     }
   ]
 }
