@@ -103,10 +103,38 @@ The production topology utilizes a Native 3-Shard Redis Cluster (1M + 2R = 9 nod
 The Go Data Plane follows a strict Fail-Fast philosophy. On startup, it actively attempts to resolve the Redis cluster topology. If the cluster is unreachable or misconfigured, the process panics and exits immediately. This allows Docker Compose or Kubernetes Liveness Probes to cleanly isolate or restart the nodes without silently dropping traffic or returning ambiguous 5xx errors.
 
 ### 9. Organic Chaos Engineering (GC Tuning)
-To mathematically prove the value of our Zero-Allocation hot path, the Data Plane includes a chaos engineering flag: `DISABLE_ZERO_ALLOC=true`. Rather than synthetically inflating memory with fake byte arrays, this flag organically strips away `sync.Pool` buffer pooling from the underlying `httputil.ReverseProxy`. This forces the Go standard library to naturally allocate and garbage-collect `io.Copy` buffers on the heap for every single proxy request, authentically simulating the performance degradation experienced by legacy proxy architectures.
+To mathematically prove the value of our Zero-Allocation hot path, the Data Plane includes a chaos engineering flag: `DISABLE_ZERO_ALLOC=true`. Rather than synthetically inflating memory with fake byte arrays, this flag organically strips away `sync.Pool` buffer pooling from the underlying `httputil.ReverseProxy`. This forces the Go standard library to naturally allocate and garbage-collect `io.Copy` buffers on the heap for every single proxy request, authentically simulating the performance degradation experienced by legacy proxy architectures. In Grafana, the **GC & Allocation Pressure vs. Policy Latency (P99)** compound panel plots `P99 Policy Eval Latency` (left axis, seconds) against `GC Pause Time (% of wall clock)` and `Heap Allocation Rate` (right axes, percent and bytes/s) to visualize this correlation directly alongside the single-metric panels.
 
-### 9. Binary Blackbox Integration Testing
+**Chaos is a startup flag, not a request header.** There is deliberately no client-controllable fault-injection header: a header that degrades the proxy would be a denial-of-service lever in production. Instead the flag is set when the Data Plane boots, and is exposed read-only on the internal metrics port as `metergate_dataplane_info{disable_zero_alloc="true|false"} 1` (the Prometheus `build_info` pattern), so tooling can verify how the running process was started.
+
+`make load-test CHAOS=true` uses that metric as a preflight:
+- If the Data Plane already reports `disable_zero_alloc="true"`, the run starts.
+- Otherwise it explains what a restart does and asks `[y/N]`. On `y` it runs `DISABLE_ZERO_ALLOC=true make dev OVERRIDE=1` in the background (its own session, so Ctrl+C on the load test does not stop it), logs to `$TMPDIR/metergate-dev-chaos.log` (`--dev-log` to change), and waits up to 3 minutes for the metric to flip. The restart kills whatever listens on :3000 and :8080, re-runs `infra-deps-up` (including `prisma db push --accept-data-loss` and the seed), and leaves the dev environment running after the load test exits.
+- It refuses instead of asking when stdin is not a terminal (CI), and when :8080 belongs to a container runtime's port forwarder (Colima, Docker Desktop, ...), because `OVERRIDE=1` would kill the forwarder. For the containerised Data Plane, set `DISABLE_ZERO_ALLOC=true` on the `dataplane` service in `infra/docker-compose.common.yml` instead.
+- In chaos mode an SLO breach does not fail the exit code (the breach is the point).
+
+Natively, `make dev DISABLE_ZERO_ALLOC=true` also works: `scripts/dev.sh` forwards the flag (default `false`) to the Data Plane explicitly. The flag only affects requests that are **allowed and proxied**, so the GC panels move only when traffic passes the rate limit and the upstream is reachable.
+
+### 10. Binary Blackbox Integration Testing
 Integration tests in the Go Data Plane do not rely on mock HTTP handlers. We strictly utilize a Binary Blackbox approach: the `go test` suite actively compiles the Data Plane to an executable binary, boots a mock HTTP upstream, seeds a live Redis container, and runs the binary via `os/exec`. This guarantees 100% production parity for boundary tests, allowing us to verify the Proxy Mode (`/*`) under identical constraints.
+
+### 11. Pre-Warmed Redis Connection Pool
+Every allowed request performs one synchronous Redis `INCR`, so a request that has to open a new TCP connection pays the handshake on its critical path. Measured locally (Redis via Colima's port forward), a burst of 50 concurrent `INCR`s took p50 32ms / p99 43ms on a cold go-redis pool versus p99 ≈ 2ms on a warm one. Like a database pool's minimum size, the Data Plane therefore keeps a warm floor of connections:
+
+| Env var | Default | Meaning |
+|---|---|---|
+| `REDIS_POOL_SIZE` | `10 × GOMAXPROCS` (go-redis default) | Max connections per Redis node |
+| `REDIS_MIN_IDLE_CONNS` | `REDIS_POOL_SIZE / 2` | Warm floor, pre-dialled at boot and topped up on every checkout (`0` disables) |
+
+- **Boot:** `InitRedisClient` waits up to 2s for the floor to be dialled before the Data Plane serves, and logs `Redis connection pool warmed`. In cluster mode, per-node pools appear as slots are discovered, so the floor may only be partly reached at boot; that is logged, not fatal.
+- **`ConnMaxIdleTime = -1` whenever the floor is enabled.** go-redis otherwise drops connections idle for 30 minutes, and does so lazily at checkout, so the first burst after a quiet period would discard the warm floor and dial inline anyway. Dead sockets are still caught by go-redis's checkout health check and by TCP keepalive.
+- **Cost:** one socket per connection on each side and one Redis client slot each (Redis `maxclients` defaults to 10,000), multiplied by Data Plane replicas and Redis cluster nodes. A Redis server `timeout`, or a load balancer that closes idle connections, causes background reconnects, not request-path dials.
+
+### 12. Latency Histogram Resolution
+`prometheus.DefBuckets` start at 5ms, which is as wide as the whole policy-eval SLO: every evaluation landed in the first bucket, and `histogram_quantile()` reported P99 ≈ 4.95ms whatever the true value was. The SLO histograms use buckets sized to what they measure, and each SLO threshold sits exactly on a bucket boundary, so the pass/fail verdict is exact even though the reported P99 is interpolated:
+- `metergate_policy_eval_duration_seconds`: 5µs → 1s.
+- `metergate_redis_operation_duration_seconds`: 50µs → 2.5s.
+- `metergate_proxy_upstream_duration_seconds` keeps `DefBuckets` (upstream latency is milliseconds to seconds).
 
 ## Local Development
 
@@ -120,6 +148,7 @@ make infra-up
 
 # Force a rebuild of the Docker images before booting (if dependencies changed)
 make infra-up BUILD=1
+```
 
 ### Scaling & Clustering
 
@@ -137,6 +166,7 @@ CP_REPLICAS=3 DP_REPLICAS=3 make smoke-test
 Setting `CP_REPLICAS > 1` or `DP_REPLICAS > 1` will automatically evaluate `CLUSTER_MODE=1` in the Makefile. This provisions a full Redis Cluster and injects `REDIS_CLUSTER_MODE=true` to switch the Control Plane's `ioredis` client into cluster-aware routing.
 
 ### Native Development Workflow
+```bash
 # Boots only Redis & Postgres in Docker, and runs the Go and NestJS services natively
 make dev
 
