@@ -1,5 +1,10 @@
-# Use mise for environment management if it's installed, otherwise fallback to system tools
-MISE_EXEC ?= $(shell command -v mise >/dev/null 2>&1 && echo "mise x -- " || echo "")
+# Use mise for environment management if it's installed, otherwise fallback to system tools.
+# Both are recursively expanded (?=), so a mise installed by `make install-mise` earlier in the same
+# make run (into ~/.local/bin, which may not be on PATH yet) is picked up by later recipes.
+MISE ?= $(shell command -v mise 2>/dev/null || { test -x "$(HOME)/.local/bin/mise" && echo "$(HOME)/.local/bin/mise"; })
+MISE_EXEC ?= $(if $(MISE),$(MISE) x -- ,)
+# Pinned mise CLI: closest release before the AGENTS.md dependency cutoff (Sep 26, 2025).
+MISE_VERSION ?= v2025.9.19
 
 CP_REPLICAS ?= 1
 DP_REPLICAS ?= 1
@@ -23,10 +28,35 @@ endif
 
 COMPOSE_ARGS := -f $(INFRA_COMPOSE) -f infra/docker-compose.common.yml
 
-.PHONY: help test test-unit test-intg test-cp test-dp smoke-test infra-up infra-deps-up infra-down infra-deps-down db-migrate-dev db-migrate-deploy dev test-telemetry load-test
+.PHONY: help install install-mise install-tools install-deps install-node-deps install-go-deps test test-unit test-intg test-cp test-dp smoke-test infra-up infra-deps-up infra-down infra-deps-down db-migrate-dev db-migrate-deploy dev test-telemetry load-test
 
 help:
-	@printf '%s\n' "MeterGate targets: test test-unit test-intg test-cp test-dp smoke-test infra-up infra-deps-up infra-down infra-deps-down db-migrate-dev db-migrate-deploy"
+	@printf '%s\n' "MeterGate targets: install install-mise install-tools install-deps install-node-deps install-go-deps test test-unit test-intg test-cp test-dp smoke-test infra-up infra-deps-up infra-down infra-deps-down db-migrate-dev db-migrate-deploy dev load-test"
+
+# ---- Dependency installation --------------------------------------------------
+# `make install` sets up a fresh machine: mise CLI -> pinned runtimes (.mise.toml) -> language deps.
+# Docker images are pulled on demand by `make infra-deps-up`.
+install: install-tools install-deps
+
+install-mise:
+	@if [ -n "$(MISE)" ]; then echo "mise already installed: $$($(MISE) --version)"; \
+	else curl -fsSL https://mise.run | MISE_VERSION=$(MISE_VERSION) sh; fi
+
+# Go and Node runtimes, pinned in .mise.toml.
+install-tools: install-mise
+	$(MISE) trust --yes
+	$(MISE) install
+
+install-deps: install-node-deps install-go-deps
+
+# Control Plane (NestJS): exact versions from package-lock.json, then the Prisma client.
+install-node-deps:
+	$(MISE_EXEC)npm ci
+	$(MISE_EXEC)npx prisma generate
+
+# Data Plane (Go) modules. scripts/benchmark/loadtest.go uses only the standard library.
+install-go-deps:
+	cd src/dataplane && $(MISE_EXEC)go mod download && $(MISE_EXEC)go mod verify
 infra-up: infra-deps-up
 	@echo "Starting app..."
 	docker-compose $(COMPOSE_ARGS) up $(if $(BUILD),--build,) -d
