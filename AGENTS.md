@@ -29,11 +29,11 @@ MeterGate is a production-grade, high-performance metering and quota enforcement
 - Represents the ultra-fast reverse proxy and quota enforcement engine (`POST /v1/check` and `/*`).
 - Dynamically resolves the Redis Cluster topology on startup and follows a Crash-Only/Fail-Fast boot philosophy.
 - Implements two-tier quota aggregation, performing asynchronous mathematical summation of the Redis salt shards (`shard_0`..`shard_9`) without blocking the HTTP hot path.
-- Gates all fault injection headers (`--chaos=latency` and `--chaos=gc`) behind the `ALLOW_FAULT_INJECTION=true` environment variable.
+- Has no client-controllable fault-injection headers. Chaos is the startup flag `DISABLE_ZERO_ALLOC=true` (bypasses the proxy's `sync.Pool` buffers), exposed read-only as `metergate_dataplane_info{disable_zero_alloc}` on `:6060`. `make load-test CHAOS=true` checks that metric and, if it is not set, asks `[y/N]` before restarting `make dev OVERRIDE=1` with the flag (see README §9).
 
 ## Observability
 
-Structured logs are written to stdout using `slog`. The Data Plane exposes Prometheus metrics (`/metrics`) and standard profiling endpoints (`/debug/pprof`) on an internal `:6060` port. A pre-configured Grafana dashboard connects to these metrics and is available on `http://localhost:3000` (admin:admin).
+Structured logs are written to stdout using `slog`. The Data Plane exposes Prometheus metrics (`/metrics`) and standard profiling endpoints (`/debug/pprof`) on an internal `:6060` port. A pre-configured Grafana dashboard connects to these metrics and is available on `http://localhost:3001` (admin:admin).
 
 ## Failure Boundaries
 

@@ -4,8 +4,10 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/policy"
+	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/telemetry"
 )
 
 // ProxyHandler handles all incoming HTTP traffic for the Reverse Proxy.
@@ -40,7 +42,9 @@ func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Forward the request to the upstream via our proxy
+	startUpstream := time.Now()
 	h.proxy.ServeHTTP(w, r)
+	telemetry.ProxyUpstreamDuration.WithLabelValues(decision.RouteID, decision.Plan).Observe(time.Since(startUpstream).Seconds())
 }
 
 
@@ -65,8 +69,6 @@ func reasonToStatus(reason string) int {
 	switch reason {
 	case policy.ReasonMissingHeader, policy.ReasonInvalidKey:
 		return http.StatusUnauthorized
-
-		return http.StatusForbidden
 	case policy.ReasonRateLimited:
 		return http.StatusTooManyRequests
 	case policy.ReasonRouteNotFound:

@@ -197,6 +197,7 @@ plans:
 		
 		expectedMetrics := []string{
 			"metergate_policy_eval_duration_seconds",
+			"metergate_proxy_upstream_duration_seconds",
 			"metergate_policy_decisions_total",
 			"metergate_redis_operation_duration_seconds",
 			"metergate_cache_operations_total",

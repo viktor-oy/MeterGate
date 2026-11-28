@@ -48,9 +48,11 @@ export METERGATE_PORT=$CP_PORT
 mise x -- npm run start:dev &
 CP_PID=$!
 
-echo "Starting Data Plane..."
+# Chaos flag: DISABLE_ZERO_ALLOC=true bypasses the proxy's sync.Pool buffers (used by `make load-test CHAOS=true`).
+DISABLE_ZERO_ALLOC="${DISABLE_ZERO_ALLOC:-false}"
+echo "Starting Data Plane (DISABLE_ZERO_ALLOC=$DISABLE_ZERO_ALLOC)..."
 # We pass environment variables so data plane runs on its dedicated port
-cd src/dataplane && METERGATE_PORT=$DP_PORT METERGATE_CONFIG_PATH="../../infra/metergate.yml" REDIS_HOST="localhost:6379" METERGATE_KEY_HASH_SECRET="local-demo-secret-change-me" mise x -- go run cmd/dataplane/main.go &
+cd src/dataplane && DISABLE_ZERO_ALLOC=$DISABLE_ZERO_ALLOC METERGATE_PORT=$DP_PORT METERGATE_CONFIG_PATH="../../infra/metergate.yml" REDIS_HOST="localhost:6379" METERGATE_KEY_HASH_SECRET="local-demo-secret-change-me" mise x -- go run cmd/dataplane/main.go &
 DP_PID=$!
 
 echo ""
