@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -98,6 +99,9 @@ func start(t *testing.T, upstreamTimeoutMs int, env map[string]string) *instance
 	}
 
 	a, err := app.New()
+	if errors.Is(err, engine.ErrUnsupported) && os.Getenv("TEST_IO_URING") != "available" {
+		t.Skipf("app.New: %v", err) // io_uring under Docker's default seccomp profile
+	}
 	if err != nil {
 		t.Fatalf("app.New: %v", err)
 	}

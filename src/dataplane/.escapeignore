@@ -40,3 +40,5 @@ make([]unix.Kevent_t
 syscall.Errno(
 "loop" escapes
 l.idx escapes
+internal/engine/lifecycle.go:
+internal/engine/uring_setup_linux.go:

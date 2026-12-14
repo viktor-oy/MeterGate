@@ -5,10 +5,7 @@ package engine
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"net"
-	"sync"
-	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -21,20 +18,8 @@ func newReactor(name string, cfg Config, newPoller func() (poller, error)) (_ *r
 	if err != nil {
 		return nil, err
 	}
-	r := &reactor{
-		name:  name,
-		cfg:   sessionConfig{gate: &gate{policy: cfg.Policy, keyHeader: cfg.KeyHeader}, timeouts: sessionTimeouts(cfg)},
-		pin:   cfg.PinCPUs,
-		grace: cfg.Grace,
-		epoch: time.Now(),
-	}
+	r := &reactor{base: newBase(cfg), name: name}
 	r.pool.New = func() any { return &conn{s: newSession(&r.cfg), cfd: -1, ufd: -1} }
-	if r.pin {
-		if r.cpus, err = allowedCPUs(); err != nil {
-			slog.Warn("IO_PIN_CPUS ignored", "reason", err)
-			r.pin = false
-		}
-	}
 
 	lns, port, err := listen(cfg.Port, cfg.Loops)
 	if err != nil {
@@ -65,6 +50,7 @@ func newReactor(name string, cfg Config, newPoller func() (poller, error)) (_ *r
 }
 
 func (r *reactor) closeAll(lns []*listener) {
+	r.cancel()
 	for _, l := range r.loops {
 		l.p.close()
 	}
@@ -75,40 +61,9 @@ func (r *reactor) closeAll(lns []*listener) {
 
 // Run starts every loop on its own locked OS thread and returns once they have drained.
 func (r *reactor) Run(ctx context.Context) error {
-	r.baseCtx, r.cancel = context.WithCancel(context.Background())
-	errc := make(chan error, len(r.loops))
-	var wg sync.WaitGroup
-	for _, l := range r.loops {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if err := l.run(); err != nil {
-				errc <- fmt.Errorf("loop %d: %w", l.idx, err)
-			}
-		}()
-	}
-	done := make(chan struct{})
-	go func() { wg.Wait(); close(done) }()
-
-	var err error
-	select {
-	case <-ctx.Done():
-	case err = <-errc: // one loop died: drain the rest
-	case <-done:
-	}
-	for _, l := range r.loops {
-		l.requestDrain()
-	}
-	<-done
-	r.cancel()
-	r.resolve.Wait()
-	if err == nil {
-		select {
-		case err = <-errc:
-		default:
-		}
-	}
-	return err
+	return r.runLoops(ctx, len(r.loops),
+		func(i int) error { return r.loops[i].run() },
+		func(i int) { r.loops[i].requestDrain() })
 }
 
 // resolveUpstream turns host:port into a socket address once, at startup. IPv4 is preferred.
@@ -184,6 +139,7 @@ func listenSocket(port int, reusePort bool) (int, error) {
 	if err != nil {
 		return -1, err
 	}
+	unix.SetsockoptInt(fd, unix.IPPROTO_TCP, unix.TCP_NODELAY, 1) // accepted sockets inherit it
 	if err = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_REUSEADDR, 1); err == nil && reusePort {
 		err = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_REUSEPORT, 1)
 	}

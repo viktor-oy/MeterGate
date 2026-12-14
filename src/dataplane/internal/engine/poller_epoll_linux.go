@@ -8,7 +8,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// "auto" tries io_uring first and falls back to epoll when the kernel or sandbox refuses it.
 var candidates = []candidate{
+	{name: "io_uring", build: newUring},
 	{name: "epoll", build: func(cfg Config) (Engine, error) { return newReactor("epoll", cfg, newEpoll) }},
 }
 

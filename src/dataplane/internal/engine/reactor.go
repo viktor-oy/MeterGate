@@ -3,7 +3,6 @@
 package engine
 
 import (
-	"context"
 	"log/slog"
 	"runtime"
 	"sync"
@@ -25,7 +24,6 @@ const (
 	maxIdlePerLoop  = 256
 	idleUpstreamTTL = 30 * time.Second
 	initialFdTable  = 1024
-	resolveTimeout  = 3 * time.Second // L1-miss lookup, Redis included
 )
 
 type interest uint8
@@ -49,7 +47,7 @@ type poller interface {
 	mod(fd int, old, in interest) error
 	del(fd int) error
 	wait(ev []pollEvent, timeoutMs int) (int, error)
-	wake() error // any goroutine, under loop.mu
+	wake() error // any goroutine, under inbox.mu
 	ackWake()    // loop thread, after a wake event
 	close() error
 }
@@ -84,12 +82,6 @@ type idleUpstream struct {
 	since int64
 }
 
-type resolved struct {
-	c   *conn
-	gen uint32
-	d   policy.PolicyDecision
-}
-
 // listener is shared by every loop on macOS (one socket) and owned by one loop on Linux
 // (SO_REUSEPORT). The last loop to stop watching it closes it.
 type listener struct {
@@ -98,18 +90,11 @@ type listener struct {
 }
 
 type reactor struct {
-	name    string
-	addr    string
-	cfg     sessionConfig
-	loops   []*loop
-	pin     bool
-	cpus    []int
-	grace   time.Duration
-	epoch   time.Time
-	pool    sync.Pool // *conn
-	resolve sync.WaitGroup
-	baseCtx context.Context
-	cancel  context.CancelFunc
+	*base
+	name  string
+	addr  string
+	loops []*loop
+	pool  sync.Pool // *conn
 }
 
 type loop struct {
@@ -128,20 +113,12 @@ type loop struct {
 	lastTick int64
 	draining bool
 	deadline int64
-
-	drainReq atomic.Bool
-	woken    atomic.Bool
-	mu       sync.Mutex // guards queue, stopped and the wake handle
-	queue    []resolved
-	spare    []resolved
-	stopped  bool
+	in       inbox[*conn]
 }
 
 func (r *reactor) Name() string { return r.name }
 func (r *reactor) Addr() string { return r.addr }
 func (r *reactor) Loops() int   { return len(r.loops) }
-
-func (r *reactor) clock() int64 { return int64(time.Since(r.epoch)) }
 
 func (r *reactor) getConn() *conn { return r.pool.Get().(*conn) }
 
@@ -175,7 +152,7 @@ func (l *loop) run() error {
 		for i := 0; i < n; i++ {
 			l.handle(&l.events[i])
 		}
-		if !l.draining && l.drainReq.Load() {
+		if !l.draining && l.in.drainReq.Load() {
 			l.beginDrain()
 		}
 		if l.now-l.lastTick >= int64(tickInterval) {
@@ -192,7 +169,6 @@ func (l *loop) run() error {
 func (l *loop) handle(ev *pollEvent) {
 	if ev.wake {
 		l.p.ackWake()
-		l.woken.Store(false)
 		l.takeResolved()
 		return
 	}
@@ -492,47 +468,19 @@ func (l *loop) closeConn(c *conn) {
 	}
 }
 
-// resolve runs a policy lookup that may hit Redis off the loop, then wakes the loop with the result.
-// Only L1 misses take this path.
+// resolve looks the key up off the loop; the result comes back through the inbox.
 func (l *loop) resolve(c *conn) {
 	c.resolving = true
-	ec, gen := c.s.evalCtx, c.s.gen
-	l.r.resolve.Add(1)
-	go func() {
-		defer l.r.resolve.Done()
-		ctx, cancel := context.WithTimeout(l.r.baseCtx, resolveTimeout)
-		d := l.r.cfg.gate.resolve(ctx, ec)
-		cancel()
-		l.post(resolved{c: c, gen: gen, d: d})
-	}()
+	gen := c.s.gen
+	l.r.lookup(c.s.evalCtx, func(d policy.PolicyDecision) {
+		l.in.post(result[*conn]{c: c, gen: gen, d: d}, l.p.wake)
+	})
 }
 
-func (l *loop) post(r resolved) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.stopped {
-		return
-	}
-	l.queue = append(l.queue, r)
-	if !l.woken.Swap(true) {
-		l.p.wake()
-	}
-}
-
-func (l *loop) requestDrain() {
-	l.drainReq.Store(true)
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if !l.stopped && !l.woken.Swap(true) {
-		l.p.wake()
-	}
-}
+func (l *loop) requestDrain() { l.in.requestDrain(l.p.wake) }
 
 func (l *loop) takeResolved() {
-	l.mu.Lock()
-	q := l.queue
-	l.queue = l.spare
-	l.mu.Unlock()
+	q := l.in.take()
 	for i := range q {
 		c := q[i].c
 		c.resolving = false
@@ -542,9 +490,8 @@ func (l *loop) takeResolved() {
 		case c.s.gen == q[i].gen:
 			l.drive(c, c.s.policyResolved(q[i].d, l.now))
 		}
-		q[i] = resolved{}
 	}
-	l.spare = q[:0]
+	l.in.done(q)
 }
 
 // beginDrain stops accepting and asks every session to finish its request and close.
@@ -611,11 +558,7 @@ func (l *loop) shutdown() {
 	}
 	l.idle = nil
 	l.flushCloses()
-	l.mu.Lock()
-	l.stopped = true
-	l.queue = nil
-	l.p.close()
-	l.mu.Unlock()
+	l.in.stop(l.p.close)
 }
 
 // dial starts a non-blocking connect; completion is reported as writability.

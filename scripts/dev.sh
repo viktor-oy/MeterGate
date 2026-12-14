@@ -48,7 +48,7 @@ export METERGATE_PORT=$CP_PORT
 mise x -- npm run start:dev &
 CP_PID=$!
 
-# IO_ENGINE: auto (default), epoll on Linux, kqueue on macOS.
+# IO_ENGINE: auto (default) tries io_uring then epoll on Linux; macOS has kqueue only.
 IO_ENGINE="${IO_ENGINE:-auto}"
 echo "Starting Data Plane (IO_ENGINE=$IO_ENGINE)..."
 # We pass environment variables so data plane runs on its dedicated port

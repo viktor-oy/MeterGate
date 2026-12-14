@@ -37,6 +37,10 @@ services:
       resources:
         limits:
           cpus: "2"
+    # Dev only: Docker's default seccomp profile blocks io_uring, so IO_ENGINE=auto would fall back
+    # to epoll. A profile that allows just the io_uring syscalls is the production answer (todo).
+    security_opt:
+      - seccomp=unconfined
     environment:
       - METERGATE_PORT=8080
       - REDIS_HOST=redis:6379

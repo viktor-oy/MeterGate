@@ -2,8 +2,9 @@
 
 check-escapes:
 	@echo "Running Escape Analysis (Enforcing Zero-Allocation on Hot Path)..."
-	@go build -gcflags="-m" ./... 2>&1 | \
-		grep "escapes to heap" | \
+	@# Both targets: each OS compiles its own engine files (epoll/io_uring on linux, kqueue on darwin).
+	@for os in linux darwin; do GOOS=$$os go build -gcflags="-m" ./... 2>&1; done | \
+		grep "escapes to heap" | sort -u | \
 		grep -E "^(internal/policy|internal/cache|internal/engine)/" | \
 		grep -vF -f .escapeignore > .escapes_filtered || true; \
 	if [ -s .escapes_filtered ]; then \
