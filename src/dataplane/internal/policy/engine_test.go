@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,17 +22,15 @@ import (
 type mockRedisClient struct {
 	redis.UniversalClient
 	mockData map[string]string
+	gets     atomic.Int32
 }
 
 func (m *mockRedisClient) Get(ctx context.Context, key string) *redis.StringCmd {
+	m.gets.Add(1)
 	if val, ok := m.mockData[key]; ok {
 		return redis.NewStringResult(val, nil)
 	}
 	return redis.NewStringResult("", redis.Nil)
-}
-
-func (m *mockRedisClient) Incr(ctx context.Context, key string) *redis.IntCmd {
-	return redis.NewIntResult(1, nil)
 }
 
 func TestCoreEngine_Evaluate_Unit(t *testing.T) {
@@ -139,49 +138,125 @@ func TestCoreEngine_Evaluate_Unit(t *testing.T) {
 	})
 }
 
-// extendedMockRedisClient adds MGet to the mock for the background aggregator
-type extendedMockRedisClient struct {
-	*mockRedisClient
-}
-
-func (m *extendedMockRedisClient) MGet(ctx context.Context, keys ...string) *redis.SliceCmd {
-	vals := make([]interface{}, len(keys))
-	for i, key := range keys {
-		if val, ok := m.mockData[key]; ok {
-			vals[i] = val
-		} else {
-			vals[i] = nil
-		}
+func newTestEngine(t *testing.T, limit int) (*policy.CoreEngine, *mockRedisClient) {
+	t.Helper()
+	cfg := &config.MeterGateConfig{
+		ProtectedRoutes: []config.RouteConfig{
+			{ID: "graphql", Method: "POST", PathPrefix: "/graphql", PlanGroup: "api"},
+			{ID: "open", Method: "GET", PathPrefix: "/open", PlanGroup: "unlimited"},
+		},
+		Plans: map[string]config.Plan{
+			"standard": {
+				ShardCount: 1,
+				Groups:     map[string]config.RateLimitGroupConfig{"api": {Limit: limit, Unit: "minute"}},
+			},
+		},
 	}
-	return redis.NewSliceResult(vals, nil)
-}
-
-func (m *extendedMockRedisClient) Incr(ctx context.Context, key string) *redis.IntCmd {
-	m.mockData[key] = "1" // Simplified tracking for the mock
-	return redis.NewIntResult(1, nil)
-}
-
-func TestRateLimiter_CheckAndRecord_Unit(t *testing.T) {
-	baseMock := &mockRedisClient{
-		mockData: make(map[string]string),
+	mockRedis := &mockRedisClient{mockData: make(map[string]string)}
+	t.Setenv("METERGATE_KEY_HASH_SECRET", "test-secret")
+	engine, err := policy.NewCoreEngine(cfg, cache.NewL1Cache(30), policy.NewRateLimiter(mockRedis), mockRedis)
+	if err != nil {
+		t.Fatalf("NewCoreEngine: %v", err)
 	}
-	mockRedis := &extendedMockRedisClient{mockRedisClient: baseMock}
-	
-	rl := policy.NewRateLimiter(mockRedis)
+	return engine, mockRedis
+}
+
+func seedKey(m *mockRedisClient, apiKey, tenantID, plan string, revoked bool) {
+	sum := sha256.Sum256([]byte("test-secret:" + apiKey))
+	val, _ := json.Marshal(map[string]interface{}{"tenantId": tenantID, "planCode": plan, "revoked": revoked})
+	m.mockData["metergate:cache:apikey:"+hex.EncodeToString(sum[:])] = string(val)
+}
+
+func TestNewCoreEngine_RequiresSecret(t *testing.T) {
+	t.Setenv("METERGATE_KEY_HASH_SECRET", "")
+	if _, err := policy.NewCoreEngine(&config.MeterGateConfig{}, cache.NewL1Cache(30), nil, nil); err == nil {
+		t.Fatal("expected an error without METERGATE_KEY_HASH_SECRET")
+	}
+}
+
+func TestTryEvaluate_NeverTouchesRedis(t *testing.T) {
+	engine, mockRedis := newTestEngine(t, 100)
+	seedKey(mockRedis, "valid-key", "tenant-1", "standard", false)
+	req := policy.EvaluationContext{APIKey: "valid-key", Method: "POST", Path: "/graphql"}
+
+	if _, ok := engine.TryEvaluate(req); ok {
+		t.Fatal("TryEvaluate must report an L1 miss for an unseen key")
+	}
+	if n := mockRedis.gets.Load(); n != 0 {
+		t.Fatalf("TryEvaluate made %d Redis calls, want 0", n)
+	}
+
+	// The off-loop fallback populates L1...
+	if d := engine.Evaluate(context.Background(), req); !d.Allowed {
+		t.Fatalf("Evaluate = %+v, want allowed", d)
+	}
+	// ...after which TryEvaluate answers from memory.
+	d, ok := engine.TryEvaluate(req)
+	if !ok || !d.Allowed || d.TenantID != "tenant-1" || d.RouteID != "graphql" {
+		t.Fatalf("TryEvaluate = %+v, %v; want allowed hit", d, ok)
+	}
+	if n := mockRedis.gets.Load(); n != 1 {
+		t.Fatalf("expected exactly 1 Redis GET (the L1 miss), got %d", n)
+	}
+}
+
+func TestTryEvaluate_MissingKeyNeedsNoLookup(t *testing.T) {
+	engine, _ := newTestEngine(t, 100)
+	d, ok := engine.TryEvaluate(policy.EvaluationContext{Method: "POST", Path: "/graphql"})
+	if !ok || d.Allowed || d.Reason != policy.ReasonMissingHeader {
+		t.Fatalf("TryEvaluate = %+v, %v; want missing-header denial", d, ok)
+	}
+}
+
+func TestEvaluate_QuotaFields(t *testing.T) {
+	engine, mockRedis := newTestEngine(t, 3)
+	seedKey(mockRedis, "valid-key", "tenant-q", "standard", false)
+	req := policy.EvaluationContext{APIKey: "valid-key", Method: "POST", Path: "/graphql"}
 	ctx := context.Background()
 
-	// Before aggregator sweeps, the cache is 0. 
-	// Limit is 10, so it should be allowed.
-	allowed, remaining := rl.CheckAndRecord(ctx, "tenant-test", "route-1", 1, 10, 60)
-	assert.True(t, allowed)
-	assert.Equal(t, 9, remaining)
+	for want := 2; want >= 0; want-- {
+		d := engine.Evaluate(ctx, req)
+		if !d.Allowed || d.Remaining != want {
+			t.Fatalf("decision = %+v, want allowed with remaining %d", d, want)
+		}
+		if d.RetryAfter != 0 {
+			t.Fatalf("allowed decision has RetryAfter %v", d.RetryAfter)
+		}
+		if d.Reset.Unix()%60 != 0 || time.Until(d.Reset) <= 0 || time.Until(d.Reset) > time.Minute {
+			t.Fatalf("Reset = %v, want the end of the current minute window", d.Reset)
+		}
+	}
 
-	// Inject sum 10 into mock data for the background aggregator to pick up
-	mockRedis.mockData["metergate:rate:tenant-1:route-1:"+time.Now().Format("20060102")] = "10"
-	
-	rl.Track("tenant-test", "route-1", 1, 60)
-	cancelCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	
-	rl.StartBackgroundAggregator(cancelCtx)
+	d := engine.Evaluate(ctx, req)
+	if d.Allowed || d.Reason != policy.ReasonRateLimited {
+		t.Fatalf("decision = %+v, want rate limited", d)
+	}
+	if d.RetryAfter < time.Second || d.Remaining != 0 || d.Plan != "standard" {
+		t.Fatalf("denied decision = %+v, want RetryAfter ≥ 1s, 0 remaining, plan set", d)
+	}
+}
+
+func TestEvaluate_RevokedKeyAndUnknownPlan(t *testing.T) {
+	engine, mockRedis := newTestEngine(t, 100)
+	seedKey(mockRedis, "revoked-key", "tenant-r", "standard", true)
+	seedKey(mockRedis, "orphan-key", "tenant-o", "no-such-plan", false)
+	ctx := context.Background()
+
+	if d := engine.Evaluate(ctx, policy.EvaluationContext{APIKey: "revoked-key", Method: "POST", Path: "/graphql"}); d.Reason != policy.ReasonInvalidKey {
+		t.Fatalf("revoked key reason = %q, want %q", d.Reason, policy.ReasonInvalidKey)
+	}
+	if d := engine.Evaluate(ctx, policy.EvaluationContext{APIKey: "orphan-key", Method: "POST", Path: "/graphql"}); d.Reason != policy.ReasonInternalError {
+		t.Fatalf("unknown plan reason = %q, want %q", d.Reason, policy.ReasonInternalError)
+	}
+}
+
+func TestEvaluate_GroupWithoutLimitIsAllowed(t *testing.T) {
+	engine, mockRedis := newTestEngine(t, 1)
+	seedKey(mockRedis, "valid-key", "tenant-u", "standard", false)
+	req := policy.EvaluationContext{APIKey: "valid-key", Method: "GET", Path: "/open/anything"}
+	for i := 0; i < 5; i++ {
+		if d := engine.Evaluate(context.Background(), req); !d.Allowed || d.RouteID != "open" {
+			t.Fatalf("request %d = %+v, want allowed on unlimited group", i, d)
+		}
+	}
 }

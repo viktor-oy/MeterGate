@@ -63,6 +63,9 @@ func writeRateLimitHeaders(w http.ResponseWriter, d policy.PolicyDecision) {
 		w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(d.Remaining))
 		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(d.Reset.Unix(), 10))
 	}
+	if d.RetryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.FormatInt(int64(d.RetryAfter/time.Second), 10))
+	}
 }
 
 func reasonToStatus(reason string) int {

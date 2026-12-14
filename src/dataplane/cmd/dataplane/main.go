@@ -104,7 +104,13 @@ func main() {
 	// Start internal diagnostics server on :6060 (Liveness probe logic here)
 	go func() {
 		mux := http.NewServeMux()
+		// Liveness: no Redis check. The DP keeps enforcing through a Redis outage, so restarting it would only hurt.
 		mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte("OK"))
+		})
+		// Readiness: Redis reachable, so global sums and new keys can be resolved.
+		mux.HandleFunc("/ready", func(w http.ResponseWriter, r *http.Request) {
 			if err := redisClient.Ping(r.Context()).Err(); err != nil {
 				http.Error(w, "Redis Disconnected", http.StatusServiceUnavailable)
 				return

@@ -18,13 +18,13 @@ import (
 
 // Reason string constants for policy decisions
 const (
-	ReasonAllowed          = "allowed"
+	ReasonAllowed = "allowed"
 
-	ReasonInvalidKey       = "invalid_api_key"
-	ReasonRouteNotFound    = "route_not_found"
-	ReasonRateLimited      = "rate_limited"
-	ReasonInternalError    = "internal_error"
-	ReasonMissingHeader    = "missing_api_key_header"
+	ReasonInvalidKey    = "invalid_api_key"
+	ReasonRouteNotFound = "route_not_found"
+	ReasonRateLimited   = "rate_limited"
+	ReasonInternalError = "internal_error"
+	ReasonMissingHeader = "missing_api_key_header"
 )
 
 var (
@@ -34,13 +34,14 @@ var (
 
 // PolicyDecision is passed by value (zero heap allocation)
 type PolicyDecision struct {
-	Allowed   bool
-	Reason    string
-	Remaining int
-	Reset     time.Time
-	RouteID   string
-	Plan      string
-	TenantID  string
+	Allowed    bool
+	Reason     string
+	Remaining  int
+	Reset      time.Time
+	RetryAfter time.Duration // set on rate-limited decisions
+	RouteID    string
+	Plan       string
+	TenantID   string
 }
 
 // EvaluationContext encapsulates request metadata for policy evaluation without escaping to the heap
@@ -53,7 +54,10 @@ type EvaluationContext struct {
 
 // Engine represents the core policy engine interfaces
 type Engine interface {
+	// Evaluate may block on Redis (L1 miss).
 	Evaluate(ctx context.Context, evalCtx EvaluationContext) PolicyDecision
+	// TryEvaluate never blocks. ok is false on an L1 miss; resolve it off the event loop with Evaluate.
+	TryEvaluate(evalCtx EvaluationContext) (decision PolicyDecision, ok bool)
 }
 
 // Ensure the implementation adheres to the interface
@@ -87,7 +91,7 @@ func NewCoreEngine(cfg *config.MeterGateConfig, l1 *cache.L1Cache, rl *RateLimit
 func (e *CoreEngine) hashAPIKey(apiKey string) cache.APIKeyHash {
 	// Strict overflow validation to guarantee we don't exceed our 256-byte stack buffer.
 	totalLen := len(e.hashSecret) + 1 + len(apiKey)
-	
+
 	if totalLen > 256 {
 		// Fallback to heap allocation for abnormally large keys to prevent stack overflow/panic
 		buf := make([]byte, totalLen)
@@ -102,7 +106,7 @@ func (e *CoreEngine) hashAPIKey(apiKey string) cache.APIKeyHash {
 	n := copy(buf[:], e.hashSecret)
 	buf[n] = ':'
 	copy(buf[n+1:], apiKey)
-	
+
 	return sha256.Sum256(buf[:totalLen])
 }
 
@@ -110,37 +114,52 @@ func (e *CoreEngine) hashAPIKey(apiKey string) cache.APIKeyHash {
 func (e *CoreEngine) Evaluate(ctx context.Context, evalCtx EvaluationContext) PolicyDecision {
 	start := time.Now()
 	decision := e.evaluateInternal(ctx, evalCtx)
-	
+	observeDecision(start, decision)
+	return decision
+}
+
+func (e *CoreEngine) TryEvaluate(evalCtx EvaluationContext) (PolicyDecision, bool) {
+	start := time.Now()
+	var decision PolicyDecision
+	if evalCtx.APIKey == "" {
+		decision = PolicyDecision{Allowed: false, Reason: ReasonMissingHeader}
+	} else {
+		tenantData, found := e.l1Cache.GetTenantData(e.hashAPIKey(evalCtx.APIKey))
+		if !found {
+			return PolicyDecision{}, false
+		}
+		telemetry.CacheOperations.WithLabelValues("L1", "hit").Inc()
+		decision = e.decide(tenantData, evalCtx)
+	}
+	observeDecision(start, decision)
+	return decision, true
+}
+
+func observeDecision(start time.Time, decision PolicyDecision) {
 	telemetry.PolicyEvalDuration.WithLabelValues(decision.RouteID, decision.Plan).Observe(time.Since(start).Seconds())
 	decisionStr := "deny"
 	if decision.Allowed {
 		decisionStr = "allow"
 	}
 	telemetry.PolicyDecisions.WithLabelValues(decisionStr, decision.Reason, decision.RouteID, decision.Plan).Inc()
-	
-	return decision
 }
 
 func (e *CoreEngine) evaluateInternal(ctx context.Context, evalCtx EvaluationContext) PolicyDecision {
-	// 1. Missing API Key Check
 	if evalCtx.APIKey == "" {
 		return PolicyDecision{Allowed: false, Reason: ReasonMissingHeader}
 	}
 
 	keyHash := e.hashAPIKey(evalCtx.APIKey)
 
-	// 1. Check in-memory L1 cache (Read-Only Fast Path)
+	// L1 first; the fetch function only runs on a miss.
 	tenantData, err := e.l1Cache.FetchTenantWithSingleflight(keyHash, func() (cache.TenantData, error) {
-		// The fetch function is only invoked on an L1 Cache Miss.
-		
-		// Encode to hex string for the Redis network request
 		hexKey := hex.EncodeToString(keyHash[:])
 		redisKey := "metergate:cache:apikey:" + hexKey
-		
+
 		startRedis := time.Now()
 		val, err := e.redisClient.Get(ctx, redisKey).Result()
 		telemetry.RedisOperationDuration.WithLabelValues("GET").Observe(time.Since(startRedis).Seconds())
-		
+
 		if err != nil {
 			telemetry.CacheOperations.WithLabelValues("L2", "miss").Inc()
 			return cache.TenantData{}, err
@@ -163,11 +182,18 @@ func (e *CoreEngine) evaluateInternal(ctx context.Context, evalCtx EvaluationCon
 		}, nil
 	})
 
-	if err != nil || tenantData.TenantID == "" {
+	if err != nil {
+		return PolicyDecision{Allowed: false, Reason: ReasonInvalidKey}
+	}
+	return e.decide(tenantData, evalCtx)
+}
+
+// decide applies route matching and rate limiting to a resolved tenant. Memory only.
+func (e *CoreEngine) decide(tenantData cache.TenantData, evalCtx EvaluationContext) PolicyDecision {
+	if tenantData.TenantID == "" {
 		return PolicyDecision{Allowed: false, Reason: ReasonInvalidKey}
 	}
 
-	// 3. Route Matching Check
 	var matchedRoute *config.RouteConfig
 	for i := range e.cfg.ProtectedRoutes {
 		route := &e.cfg.ProtectedRoutes[i]
@@ -176,15 +202,13 @@ func (e *CoreEngine) evaluateInternal(ctx context.Context, evalCtx EvaluationCon
 			break
 		}
 	}
-
 	if matchedRoute == nil {
 		return PolicyDecision{Allowed: false, Reason: ReasonRouteNotFound}
 	}
 
-	// 4. Rate Limiting Check
 	plan, ok := e.cfg.Plans[tenantData.Plan]
 	if !ok {
-		return PolicyDecision{Allowed: false, Reason: ReasonInternalError} // Plan not found in config
+		return PolicyDecision{Allowed: false, Reason: ReasonInternalError} // plan missing from config
 	}
 
 	groupCfg, ok := plan.Groups[matchedRoute.PlanGroup]
@@ -206,29 +230,21 @@ func (e *CoreEngine) evaluateInternal(ctx context.Context, evalCtx EvaluationCon
 		divisor = 3600
 	}
 
-	e.rateLimiter.Track(tenantData.TenantID, matchedRoute.ID, plan.ShardCount, divisor)
-	allowed, remaining := e.rateLimiter.CheckAndRecord(ctx, tenantData.TenantID, matchedRoute.ID, plan.ShardCount, groupCfg.Limit, divisor)
-	if !allowed {
-		return PolicyDecision{
-			Allowed:   false,
-			Reason:    ReasonRateLimited,
-			Remaining: 0,
-			Reset:     time.Now().Add(time.Minute), // Dummy reset for now
-			RouteID:   matchedRoute.ID,
-			Plan:      tenantData.Plan,
-			TenantID:  tenantData.TenantID,
-		}
+	q := e.rateLimiter.CheckAndRecord(tenantData.TenantID, matchedRoute.ID, plan.ShardCount, groupCfg.Limit, divisor)
+	decision := PolicyDecision{
+		Allowed:    q.Allowed,
+		Reason:     ReasonAllowed,
+		Remaining:  q.Remaining,
+		Reset:      q.Reset,
+		RetryAfter: q.RetryAfter,
+		RouteID:    matchedRoute.ID,
+		Plan:       tenantData.Plan,
+		TenantID:   tenantData.TenantID,
 	}
-
-	return PolicyDecision{
-		Allowed:   true,
-		Reason:    ReasonAllowed,
-		Remaining: remaining,
-		Reset:     time.Now().Add(time.Minute), // Dummy reset for now
-		RouteID:   matchedRoute.ID,
-		Plan:      tenantData.Plan,
-		TenantID:  tenantData.TenantID,
+	if !q.Allowed {
+		decision.Reason = ReasonRateLimited
 	}
+	return decision
 }
 
 // matchPathPrefix is an inline helper to check path prefix without allocating
@@ -244,7 +260,7 @@ func matchPathPrefix(path, prefix string) bool {
 	return true
 }
 
-// ExtractEvaluationContext builds the evaluation context directly from the HTTP request 
+// ExtractEvaluationContext builds the evaluation context directly from the HTTP request
 // without escaping parameters to the heap.
 func ExtractEvaluationContext(r *http.Request, apiKeyHeader string) EvaluationContext {
 	return EvaluationContext{

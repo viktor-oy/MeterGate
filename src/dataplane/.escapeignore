@@ -19,11 +19,10 @@ invalid argument to IntN
 make([]byte, ~r0)
 metergate:cache:apikey:
 ([]byte)(val)
-&targetShard
-&sumShard
 make([]byte, 32768)
 []string{...}
 context.backgroundCtx{}
 &httputil.ReverseProxy
 new([32768]byte)
 append escapes to heap
+&targetState

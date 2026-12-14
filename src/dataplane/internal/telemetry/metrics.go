@@ -1,6 +1,9 @@
 package telemetry
 
 import (
+	"sync/atomic"
+	"time"
+
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -9,14 +12,14 @@ import (
 // at 5ms, which is coarser than the whole policy-eval budget: every observation landed in the first
 // bucket and histogram_quantile() interpolated P99 to ~4.95ms regardless of the true value.
 var (
-	// policyEvalBuckets: 5µs → 1s. L1-hit evaluations complete in microseconds; allowed requests
-	// include one synchronous Redis INCR (sub-millisecond on a healthy link). The 5ms SLO is a boundary.
+	// policyEvalBuckets: 5µs → 1s. L1-hit evaluations complete in microseconds (no Redis on the
+	// request path); L1 misses include one Redis GET. The 5ms SLO is a boundary.
 	policyEvalBuckets = []float64{
 		0.000005, 0.00001, 0.000025, 0.00005, 0.0001, 0.00025, 0.0005,
 		0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1,
 	}
 
-	// redisBuckets: 50µs → 2.5s. Loopback Redis round-trips are ~100µs–1ms; the 10ms INCR SLO is a boundary.
+	// redisBuckets: 50µs → 2.5s. Loopback Redis round-trips are ~100µs–1ms; 10ms is a boundary.
 	redisBuckets = []float64{
 		0.00005, 0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005,
 		0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5,
@@ -60,3 +63,21 @@ var DataplaneInfo = promauto.NewGaugeVec(prometheus.GaugeOpts{
 	Name: "metergate_dataplane_info",
 	Help: "Data Plane runtime flags; the value is always 1",
 }, []string{"disable_zero_alloc"})
+
+var lastRateLimitAggregation atomic.Int64
+
+// RateLimitAggregationAge shows how stale the global rate-limit sums are. It grows while Redis is
+// unreachable; the Data Plane keeps enforcing with the last known sums plus local counts.
+var RateLimitAggregationAge = promauto.NewGaugeFunc(prometheus.GaugeOpts{
+	Name: "metergate_ratelimit_aggregation_age_seconds",
+	Help: "Seconds since the rate-limit aggregator last refreshed global sums from Redis",
+}, func() float64 {
+	t := lastRateLimitAggregation.Load()
+	if t == 0 {
+		return 0
+	}
+	return time.Since(time.Unix(0, t)).Seconds()
+})
+
+// MarkRateLimitAggregated records a successful aggregation round.
+func MarkRateLimitAggregated(t time.Time) { lastRateLimitAggregation.Store(t.UnixNano()) }

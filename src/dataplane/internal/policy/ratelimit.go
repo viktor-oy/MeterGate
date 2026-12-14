@@ -1,26 +1,24 @@
 package policy
 
 import (
-	"context"
-	"math/rand/v2"
+	"math"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
-	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/telemetry"
 	"github.com/redis/go-redis/v9"
 )
 
-// RateLimiter manages the Two-Tier Quota Aggregation logic.
+// RateLimiter is a sliding-window counter shared across Data Plane instances.
+//
+// The request path never talks to Redis: it counts into per-target atomics. The aggregator
+// (aggregator.go) flushes those counts with INCRBY every 100ms and reads back the global sums.
 type RateLimiter struct {
 	client redis.UniversalClient
-
-	// sumShards holds the async aggregated SUM of all Redis salt shards.
-	sumShards [32]*sumShard
-
-	// targetShards tracks the dynamic ShardCount and Divisor for each tenant-route pair
-	targetShards [32]*targetShard
+	shards [32]targetShard
+	now    func() time.Time
 }
 
 type TargetKey struct {
@@ -28,37 +26,46 @@ type TargetKey struct {
 	RouteID  string
 }
 
+// targetShard is copy-on-write: readers load the map pointer without locking, writers
+// (new target, eviction) copy the map under mu. Both are rare.
 type targetShard struct {
-	sync.RWMutex
-	data map[TargetKey]ActiveTarget
-	_    [64]byte
+	mu sync.Mutex
+	m  atomic.Pointer[map[TargetKey]*targetState]
+	_  [48]byte
 }
 
-type sumShard struct {
-	sync.RWMutex
-	data map[TargetKey]int
-	_    [64]byte
+// targetState is written by the request path (pending, lastSeen) and by the aggregator (sums).
+type targetState struct {
+	key        TargetKey
+	shardCount atomic.Int64
+	divisor    atomic.Int64
+
+	// pending holds local counts not yet flushed to Redis, indexed by window parity.
+	pending [2]atomic.Int64
+	// sums is the last global view published by the aggregator.
+	sums     atomic.Pointer[windowSums]
+	lastSeen atomic.Int64 // unix nanos of the last request
 }
 
-type ActiveTarget struct {
-	TenantID         string
-	RouteID          string
-	ShardCount       int
-	Divisor          int64
-	LastActiveWindow int64
+type windowSums struct {
+	window  int64 // window index the counts belong to
+	current int64 // global count for window
+	prev    int64 // global count for window-1
+}
+
+// Quota is the outcome of one CheckAndRecord call.
+type Quota struct {
+	Allowed    bool
+	Remaining  int
+	Reset      time.Time     // end of the current window
+	RetryAfter time.Duration // set when denied
 }
 
 func NewRateLimiter(client redis.UniversalClient) *RateLimiter {
-	rl := &RateLimiter{
-		client: client,
-	}
-	for i := 0; i < len(rl.targetShards); i++ {
-		rl.targetShards[i] = &targetShard{
-			data: make(map[TargetKey]ActiveTarget),
-		}
-		rl.sumShards[i] = &sumShard{
-			data: make(map[TargetKey]int),
-		}
+	rl := &RateLimiter{client: client, now: time.Now}
+	for i := range rl.shards {
+		empty := make(map[TargetKey]*targetState)
+		rl.shards[i].m.Store(&empty)
 	}
 	return rl
 }
@@ -73,39 +80,122 @@ func (rl *RateLimiter) getShardIndex(tenantID, routeID string) uint32 {
 		hash ^= uint32(routeID[i])
 		hash *= 16777619
 	}
-	return hash % uint32(len(rl.targetShards))
+	return hash % uint32(len(rl.shards))
 }
 
-// Track dynamically tracks targets and marks the current window active for the aggregator.
-func (rl *RateLimiter) Track(tenantID, routeID string, shardCount int, divisor int64) {
-	window := time.Now().Unix() / divisor
-	key := TargetKey{TenantID: tenantID, RouteID: routeID}
-	shard := rl.targetShards[rl.getShardIndex(tenantID, routeID)]
+func (rl *RateLimiter) lookup(key TargetKey) *targetState {
+	shard := &rl.shards[rl.getShardIndex(key.TenantID, key.RouteID)]
+	return (*shard.m.Load())[key]
+}
 
-	// FAST PATH (Lock-Free Read): Double-Checked Locking implementation to completely avoid
-	// Mutex contention and interface boxing allocations on the hot path.
-	shard.RLock()
-	target, exists := shard.data[key]
-	shard.RUnlock()
-
-	if exists && target.LastActiveWindow == window {
-		// PERF OPTIMIZATION: Key exists and current window is already marked active! Exit instantly.
-		return
+// target returns the state for key, creating it on first use (one allocation per target).
+func (rl *RateLimiter) target(key TargetKey, shardCount int, divisor int64) *targetState {
+	shard := &rl.shards[rl.getShardIndex(key.TenantID, key.RouteID)]
+	if st := (*shard.m.Load())[key]; st != nil {
+		if st.divisor.Load() != divisor || st.shardCount.Load() != int64(shardCount) {
+			// Plan changed for this tenant: new limits apply from the next flush.
+			st.divisor.Store(divisor)
+			st.shardCount.Store(int64(shardCount))
+		}
+		return st
 	}
+	return rl.createTarget(shard, key, shardCount, divisor)
+}
 
-	// SLOW PATH (Write Lock): Only hit on the first request of a window for this tenant route.
-	shard.Lock()
-	// Double-check just in case another goroutine wrote it while we escalated locks
-	if existing, ok := shard.data[key]; !ok || existing.LastActiveWindow < window {
-		shard.data[key] = ActiveTarget{
-			TenantID:         tenantID,
-			RouteID:          routeID,
-			ShardCount:       shardCount,
-			Divisor:          divisor,
-			LastActiveWindow: window,
+func (rl *RateLimiter) createTarget(shard *targetShard, key TargetKey, shardCount int, divisor int64) *targetState {
+	shard.mu.Lock()
+	defer shard.mu.Unlock()
+	old := *shard.m.Load()
+	if st := old[key]; st != nil {
+		return st
+	}
+	st := &targetState{key: key}
+	st.shardCount.Store(int64(shardCount))
+	st.divisor.Store(divisor)
+	next := make(map[TargetKey]*targetState, len(old)+1)
+	for k, v := range old {
+		next[k] = v
+	}
+	next[key] = st
+	shard.m.Store(&next)
+	return st
+}
+
+// CheckAndRecord admits one request if the sliding-window estimate is below limit:
+//
+//	estimate = prev × (time left in window / window) + current + pending
+//
+// It never blocks and never does I/O. Admission is exact per instance (CAS on pending); across
+// instances the error is bounded by one aggregator tick of traffic.
+func (rl *RateLimiter) CheckAndRecord(tenantID, routeID string, shardCount, limit int, divisor int64) Quota {
+	now := rl.now()
+	st := rl.target(TargetKey{TenantID: tenantID, RouteID: routeID}, shardCount, divisor)
+	st.lastSeen.Store(now.UnixNano())
+
+	windowNanos := divisor * int64(time.Second)
+	w := now.UnixNano() / windowNanos
+	windowEnd := (w + 1) * windowNanos
+	weight := float64(windowEnd-now.UnixNano()) / float64(windowNanos)
+
+	prev, cur := st.globalCounts(w)
+	// Unflushed local counts from the previous window still belong to prev.
+	prev += st.pending[(w+1)&1].Load()
+	pending := &st.pending[w&1]
+
+	for {
+		p := pending.Load()
+		estimate := float64(prev)*weight + float64(cur+p)
+		if estimate >= float64(limit) {
+			return Quota{
+				Reset:      time.Unix(0, windowEnd),
+				RetryAfter: retryAfter(prev, cur+p, int64(limit), weight, windowEnd-now.UnixNano(), windowNanos),
+			}
+		}
+		if pending.CompareAndSwap(p, p+1) {
+			remaining := limit - int(math.Ceil(estimate)) - 1
+			if remaining < 0 {
+				remaining = 0
+			}
+			return Quota{Allowed: true, Remaining: remaining, Reset: time.Unix(0, windowEnd)}
 		}
 	}
-	shard.Unlock()
+}
+
+// globalCounts returns the aggregator's view of (prev, current) as seen from window w.
+func (st *targetState) globalCounts(w int64) (prev, cur int64) {
+	s := st.sums.Load()
+	switch {
+	case s == nil:
+		return 0, 0
+	case s.window == w:
+		return s.prev, s.current
+	case s.window == w-1: // aggregator has not rolled over yet
+		return s.current, 0
+	default:
+		return 0, 0
+	}
+}
+
+// retryAfter is how long until the estimate drops below limit with no new traffic.
+func retryAfter(prev, cur, limit int64, weight float64, untilEnd, windowNanos int64) time.Duration {
+	var wait int64
+	if cur < limit && prev > 0 {
+		// Wait for prev's weight to decay: prev × weight' + cur < limit.
+		target := float64(limit-cur) / float64(prev)
+		wait = int64((weight - target) * float64(windowNanos))
+	} else {
+		// This window is full on its own; in the next one it becomes prev.
+		wait = untilEnd
+		if cur > 0 {
+			wait += int64((1 - float64(limit)/float64(cur)) * float64(windowNanos))
+		}
+	}
+	// Retry-After has 1s resolution; round up so clients never retry early.
+	d := (time.Duration(wait) + time.Second - 1).Truncate(time.Second)
+	if d < time.Second {
+		d = time.Second
+	}
+	return d
 }
 
 var redisKeyPool = sync.Pool{
@@ -115,19 +205,11 @@ var redisKeyPool = sync.Pool{
 	},
 }
 
-// FormatRateLimitKey dynamically generates a zero-allocation Redis key.
-// EXPLICIT TRUST WARNING: We use unsafe.String to pass this byte slice to go-redis zero-copy.
-// This relies entirely on the assumption that go-redis synchronously serializes this string to the
-// network socket and discards it. If go-redis internally caches or retains the string key, this
-// pooled buffer will cause memory corruption!
-//
-// PERF: We deliberately return the *[]byte pointer directly from the pool.
-// When passed back to sync.Pool.Put(interface{}), Go recognizes it is already a heap pointer
-// and completely avoids allocating a new interface wrapper on the heap.
+// FormatRateLimitKey builds a Redis key in a pooled buffer. The returned string aliases the
+// buffer, so it is only valid until bufPtr goes back to redisKeyPool.
 func FormatRateLimitKey(tenantID, routeID string, salt int, windowUnix int64) (string, *[]byte) {
 	bufPtr := redisKeyPool.Get().(*[]byte)
-	buf := *bufPtr
-	buf = buf[:0] // Reset length
+	buf := (*bufPtr)[:0]
 
 	buf = append(buf, "metergate:rate:"...)
 	buf = append(buf, tenantID...)
@@ -137,60 +219,7 @@ func FormatRateLimitKey(tenantID, routeID string, salt int, windowUnix int64) (s
 	buf = strconv.AppendInt(buf, windowUnix, 10)
 	buf = append(buf, ':')
 	buf = strconv.AppendInt(buf, int64(salt), 10)
+	*bufPtr = buf
 
-	// Zero-allocation cast
-	str := unsafe.String(unsafe.SliceData(buf), len(buf))
-	return str, bufPtr
-}
-
-// GetRateLimitKey wraps FormatRateLimitKey with salt distribution.
-// To ensure zero heap allocations, we avoid fmt.Sprintf.
-// (See FormatRateLimitKey for why *[]byte is returned for zero-allocation pool returns).
-func GetRateLimitKey(tenantID, routeID string, shardCount int, windowUnix int64) (string, *[]byte) {
-	salt := 0
-	if shardCount > 1 {
-		salt = rand.IntN(shardCount)
-	}
-
-	return FormatRateLimitKey(tenantID, routeID, salt, windowUnix)
-}
-
-// CheckAndRecord increments the quota synchronously (hot-path) but relies on
-// the async background aggregator for the authoritative SUM.
-func (rl *RateLimiter) CheckAndRecord(ctx context.Context, tenantID, routeID string, shardCount, limit int, divisor int64) (bool, int) {
-	window := time.Now().Unix() / divisor
-
-	// 1. Check L1 memory for authoritative aggregated sum (zero network I/O)
-	// We use the sharded map to avoid string concat and interface boxing allocations.
-	key := TargetKey{TenantID: tenantID, RouteID: routeID}
-	sumShard := rl.sumShards[rl.getShardIndex(tenantID, routeID)]
-
-	sumShard.RLock()
-	currentTotal := sumShard.data[key]
-	sumShard.RUnlock()
-
-	if currentTotal >= limit {
-		// Rate limited!
-		return false, 0
-	}
-
-	// 2. Fast-path write to salted Redis shard
-	// We receive the pooled buffer ptr and MUST manually return it after go-redis serializes it.
-	redisKey, bufPtr := GetRateLimitKey(tenantID, routeID, shardCount, window)
-
-	startRedis := time.Now()
-	rl.client.Incr(ctx, redisKey)
-	telemetry.RedisOperationDuration.WithLabelValues("INCR").Observe(time.Since(startRedis).Seconds())
-
-	// Critical: Return the buffer to the pool after the synchronous Redis call.
-	// Since bufPtr is already a heap pointer, sync.Pool.Put(interface{}) will not allocate memory
-	// for the interface wrapper.
-	redisKeyPool.Put(bufPtr)
-
-	// Since we are asynchronously aggregating, we just return the local cache sum estimate
-	remaining := limit - (currentTotal + 1)
-	if remaining < 0 {
-		remaining = 0
-	}
-	return true, remaining
+	return unsafe.String(unsafe.SliceData(buf), len(buf)), bufPtr
 }

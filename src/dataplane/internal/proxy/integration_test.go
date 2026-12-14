@@ -4,6 +4,7 @@
 package proxy
 
 import (
+	"strconv"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -125,6 +126,15 @@ plans:
 		if resp.StatusCode != http.StatusOK {
 			t.Errorf("Health check returned status %v, expected 200", resp.StatusCode)
 		}
+
+		ready, err := http.Get("http://localhost:6069/ready")
+		if err != nil {
+			t.Fatalf("Readiness check failed to connect: %v", err)
+		}
+		ready.Body.Close()
+		if ready.StatusCode != http.StatusOK {
+			t.Errorf("Readiness check returned status %v, expected 200 with Redis up", ready.StatusCode)
+		}
 	})
 
 	executeCheck := func(t *testing.T, mode, apiKey string, expectedStatus int, ignoreStatus bool) {
@@ -180,6 +190,20 @@ plans:
 		// Both modes should now be rate limited
 
 		executeCheck(t, "Proxy", "dummy_key", http.StatusTooManyRequests, false)
+
+		req, _ := http.NewRequest("POST", "http://localhost:8089/post", nil)
+		req.Header.Set("x-api-key", "dummy_key")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if ra, err := strconv.Atoi(resp.Header.Get("Retry-After")); err != nil || ra < 1 {
+			t.Errorf("429 Retry-After = %q, want whole seconds ≥ 1", resp.Header.Get("Retry-After"))
+		}
+		if resp.Header.Get("X-RateLimit-Remaining") != "0" {
+			t.Errorf("429 X-RateLimit-Remaining = %q, want 0", resp.Header.Get("X-RateLimit-Remaining"))
+		}
 	})
 
 	t.Run("Metrics", func(t *testing.T) {

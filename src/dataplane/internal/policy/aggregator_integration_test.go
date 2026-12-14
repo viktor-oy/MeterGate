@@ -7,30 +7,12 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 )
-
-// failFirstPipelineHook makes the first pipeline execution fail without reaching Redis,
-// simulating a transient network error while the aggregator is applying EXPIRE commands.
-type failFirstPipelineHook struct{ pipelines atomic.Int32 }
-
-func (h *failFirstPipelineHook) DialHook(next redis.DialHook) redis.DialHook { return next }
-func (h *failFirstPipelineHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
-	return next
-}
-func (h *failFirstPipelineHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
-	return func(ctx context.Context, cmds []redis.Cmder) error {
-		if h.pipelines.Add(1) == 1 {
-			return &net.OpError{Op: "write", Err: fmt.Errorf("injected failure")}
-		}
-		return next(ctx, cmds)
-	}
-}
 
 func newAggregatorTestClient(t *testing.T) *redis.Client {
 	t.Helper()
@@ -55,345 +37,304 @@ func uniqueTenant(t *testing.T) string {
 	return fmt.Sprintf("agg-%s-%d", t.Name(), time.Now().UnixNano())
 }
 
-func shardKey(tenant, route string, window int64, shard int) string {
-	return "metergate:rate:" + tenant + ":" + route + ":" + strconv.FormatInt(window, 10) + ":" + strconv.Itoa(shard)
+// testLimiter wires a limiter and its aggregator to a fake clock so ticks run synchronously.
+type testLimiter struct {
+	*RateLimiter
+	agg *aggregator
 }
 
-func waitFor(t *testing.T, timeout time.Duration, what string, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
+func newTestLimiter(client redis.UniversalClient, clock *fakeClock) testLimiter {
+	rl := NewRateLimiter(client)
+	rl.now = clock.Now
+	return testLimiter{RateLimiter: rl, agg: newAggregator(rl)}
+}
+
+func (l testLimiter) tick() { l.agg.tick(context.Background()) }
+
+func (l testLimiter) record(tenant string, n, limit int, shards int, divisor int64) int {
+	allowed := 0
+	for i := 0; i < n; i++ {
+		if l.CheckAndRecord(tenant, "r", shards, limit, divisor).Allowed {
+			allowed++
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatalf("timed out after %s waiting for: %s", timeout, what)
+	return allowed
 }
 
-func ttlOf(client *redis.Client, key string) time.Duration {
-	d, _ := client.TTL(context.Background(), key).Result()
-	return d
-}
-
-func l1Sum(rl *RateLimiter, tenant, route string) (int, bool) {
-	s := rl.sumShards[rl.getShardIndex(tenant, route)]
-	s.RLock()
-	defer s.RUnlock()
-	v, ok := s.data[TargetKey{TenantID: tenant, RouteID: route}]
-	return v, ok
-}
-
-// A one-hour divisor keeps the window stable for the duration of a test (no boundary flakes).
-const stableDivisor = 3600
-
-func TestAggregator_Integration_SetsTTLOnLateCreatedShards(t *testing.T) {
-	client := newAggregatorTestClient(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	tenant, route := uniqueTenant(t), "r"
-	rl := NewRateLimiter(client)
-	rl.Track(tenant, route, 3, stableDivisor)
-	rl.StartBackgroundAggregator(ctx)
-
-	window := time.Now().Unix() / stableDivisor
-	k0, k2 := shardKey(tenant, route, window, 0), shardKey(tenant, route, window, 2)
-	t.Cleanup(func() { client.Del(context.Background(), k0, k2) })
-
-	// Shard 0 appears first (INCR creates it with no TTL)...
-	client.Incr(ctx, k0)
-	waitFor(t, 2*time.Second, "TTL on shard 0", func() bool { return ttlOf(client, k0) > 0 })
-
-	// ...shard 2 appears later in the same window. It must still get a TTL (the original bug).
-	client.Incr(ctx, k2)
-	waitFor(t, 2*time.Second, "TTL on late-created shard 2", func() bool { return ttlOf(client, k2) > 0 })
-
-	if got := ttlOf(client, k2); got > 2*stableDivisor*time.Second {
-		t.Errorf("TTL %s exceeds 2x window", got)
+func (l testLimiter) sums(tenant string) windowSums {
+	st := l.lookup(TargetKey{TenantID: tenant, RouteID: "r"})
+	if st == nil || st.sums.Load() == nil {
+		return windowSums{}
 	}
+	return *st.sums.Load()
 }
 
-func TestAggregator_Integration_SetsTTLOnSingleShard(t *testing.T) {
-	client := newAggregatorTestClient(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	tenant, route := uniqueTenant(t), "r"
-	rl := NewRateLimiter(client)
-	rl.Track(tenant, route, 1, stableDivisor)
-	rl.StartBackgroundAggregator(ctx)
-
-	k := shardKey(tenant, route, time.Now().Unix()/stableDivisor, 0)
-	t.Cleanup(func() { client.Del(context.Background(), k) })
-
-	client.IncrBy(ctx, k, 4)
-	waitFor(t, 2*time.Second, "TTL on single shard key", func() bool { return ttlOf(client, k) > 0 })
-	waitFor(t, 2*time.Second, "L1 sum == 4", func() bool { v, _ := l1Sum(rl, tenant, route); return v == 4 })
-}
-
-// Uses 1-second windows (TTL = 2s) to prove keys are actually removed across a window rollover,
-// including keys created right before the boundary that discovery may have missed.
-func TestAggregator_Integration_KeysExpireAcrossWindowRollover(t *testing.T) {
-	client := newAggregatorTestClient(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	tenant, route := uniqueTenant(t), "r"
-	rl := NewRateLimiter(client)
-	rl.Track(tenant, route, 1, 1)
-	rl.StartBackgroundAggregator(ctx)
-	time.Sleep(250 * time.Millisecond) // let the aggregator observe the target once
-
-	k := shardKey(tenant, route, time.Now().Unix(), 0)
-	client.Incr(ctx, k)
-
-	waitFor(t, 8*time.Second, "key to be expired by TTL/rollover sweep", func() bool {
-		n, _ := client.Exists(ctx, k).Result()
-		return n == 0
-	})
-}
-
-func TestAggregator_Integration_RetriesExpireAfterPipelineFailure(t *testing.T) {
-	client := newAggregatorTestClient(t)
-	hook := &failFirstPipelineHook{}
-	client.AddHook(hook)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	tenant, route := uniqueTenant(t), "r"
-	rl := NewRateLimiter(client)
-	rl.Track(tenant, route, 1, stableDivisor)
-	rl.StartBackgroundAggregator(ctx)
-
-	k := shardKey(tenant, route, time.Now().Unix()/stableDivisor, 0)
-	t.Cleanup(func() { client.Del(context.Background(), k) })
-
-	client.Incr(ctx, k)
-	waitFor(t, 3*time.Second, "TTL after a failed first pipeline", func() bool { return ttlOf(client, k) > 0 })
-	if hook.pipelines.Load() < 2 {
-		t.Errorf("expected the EXPIRE pipeline to be retried, executions=%d", hook.pipelines.Load())
+// redisTotal sums every salt shard of a window directly in Redis, and checks each key has a TTL.
+func redisTotal(t *testing.T, client *redis.Client, tenant string, shards int, window, divisor int64) int64 {
+	t.Helper()
+	var total int64
+	for j := 0; j < shards; j++ {
+		k := rateLimitKey(tenant, "r", j, window)
+		v, err := client.Get(context.Background(), k).Int64()
+		if err == redis.Nil {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("GET %s: %v", k, err)
+		}
+		ttl := client.TTL(context.Background(), k).Val()
+		if ttl <= 0 || ttl > time.Duration(2*divisor)*time.Second {
+			t.Fatalf("key %s has TTL %v, want (0, %ds]", k, ttl, 2*divisor)
+		}
+		total += v
 	}
+	return total
 }
 
-// Verifies that if a key is created in window W0 right before rollover (so W0 discovery never sees it)
-// and the first rollover EXPIRE pipeline in W0+1 fails, PrevExpireWindows retries the rollover sweep
-// on the next tick while LastExpireWindow remains at W0+1.
-func TestAggregator_Integration_RetriesRolloverSweepAfterPipelineFailure(t *testing.T) {
-	client := newAggregatorTestClient(t)
-	hook := &failFirstPipelineHook{}
-	client.AddHook(hook)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	// Align to the first 400ms of a 1-second window so the aggregator observes W0 with no keys first.
-	for time.Now().Nanosecond() > 400_000_000 {
-		time.Sleep(10 * time.Millisecond)
-	}
-	w0 := time.Now().Unix()
-
-	tenant, route := uniqueTenant(t), "r"
-	k0 := shardKey(tenant, route, w0, 0)
-	t.Cleanup(func() { client.Del(context.Background(), k0) })
-
-	rl := NewRateLimiter(client)
-	rl.Track(tenant, route, 1, 1)
-	rl.StartBackgroundAggregator(ctx)
-
-	// Let at least one tick observe W0 with sum == 0 (sets LastExpireWindow = w0, no pipeline yet).
-	time.Sleep(200 * time.Millisecond)
-
-	// Wait for the clock to cross into W0+1, then create k0 (simulating a boundary write that W0
-	// discovery missed; since the clock is now >= W0+1, only the rollover sweep ever targets k0).
-	waitFor(t, 2*time.Second, "window rollover past w0", func() bool { return time.Now().Unix() > w0 })
-	client.Incr(ctx, k0)
-
-	waitFor(t, 3*time.Second, "TTL on previous window key after failed first rollover pipeline", func() bool {
-		return ttlOf(client, k0) > 0
-	})
-	execAfterRetry := hook.pipelines.Load()
-	if execAfterRetry < 2 {
-		t.Errorf("expected rollover EXPIRE pipeline to be retried via PrevExpireWindows, executions=%d", execAfterRetry)
-	}
-
-	// Since no requests occurred in W0+1, rolling over into W0+2 must NOT queue an EXPIRE pipeline.
-	w1 := time.Now().Unix()
-	waitFor(t, 2*time.Second, "rollover past idle window w1", func() bool { return time.Now().Unix() > w1 })
-	time.Sleep(250 * time.Millisecond)
-	if got := hook.pipelines.Load(); got != execAfterRetry {
-		t.Errorf("expected idle window rollover to skip EXPIRE pipeline, executions before=%d after=%d", execAfterRetry, got)
-	}
-}
-
-// toggleFailHook fails EXPIRE pipelines and/or GETs on keys with a given prefix while the
-// corresponding flag is set, so a test can steer the aggregator through partial outages.
-type toggleFailHook struct {
-	failPipelines atomic.Bool
-	failReads     atomic.Bool
-	readPrefix    string
-}
-
-func (h *toggleFailHook) DialHook(next redis.DialHook) redis.DialHook { return next }
-func (h *toggleFailHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
-	return func(ctx context.Context, cmd redis.Cmder) error {
-		if h.failReads.Load() && cmd.Name() == "get" {
-			if args := cmd.Args(); len(args) > 1 {
-				if k, ok := args[1].(string); ok && len(k) >= len(h.readPrefix) && k[:len(h.readPrefix)] == h.readPrefix {
-					err := &net.OpError{Op: "read", Err: fmt.Errorf("injected read failure")}
-					cmd.SetErr(err)
-					return err
-				}
+func cleanupWindows(t *testing.T, client *redis.Client, tenant string, shards int, windows ...int64) {
+	t.Cleanup(func() {
+		for _, w := range windows {
+			for j := 0; j < shards; j++ {
+				client.Del(context.Background(), rateLimitKey(tenant, "r", j, w))
 			}
 		}
-		return next(ctx, cmd)
+	})
+}
+
+func TestAggregator_Integration_FlushesWithTTLAndReadsBack(t *testing.T) {
+	client := newAggregatorTestClient(t)
+	start := windowStart(time.Now(), 60)
+	clock := newFakeClock(start.Add(5 * time.Second))
+	l := newTestLimiter(client, clock)
+	tenant, w := uniqueTenant(t), start.Unix()/60
+	cleanupWindows(t, client, tenant, 3, w)
+
+	l.record(tenant, 7, 100, 3, 60)
+	l.tick()
+
+	if got := redisTotal(t, client, tenant, 3, w, 60); got != 7 {
+		t.Fatalf("Redis total = %d, want 7", got)
+	}
+	st := l.lookup(TargetKey{TenantID: tenant, RouteID: "r"})
+	if p := st.pending[0].Load() + st.pending[1].Load(); p != 0 {
+		t.Fatalf("pending = %d after a successful flush, want 0", p)
+	}
+	if s := l.sums(tenant); s.window != w || s.current != 7 {
+		t.Fatalf("sums = %+v, want window %d current 7", s, w)
 	}
 }
-func (h *toggleFailHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+
+func TestAggregator_Integration_TwoInstancesConverge(t *testing.T) {
+	client := newAggregatorTestClient(t)
+	start := windowStart(time.Now(), 60)
+	clock := newFakeClock(start.Add(5 * time.Second))
+	a, b := newTestLimiter(client, clock), newTestLimiter(client, clock)
+	tenant, w := uniqueTenant(t), start.Unix()/60
+	cleanupWindows(t, client, tenant, 2, w)
+
+	a.record(tenant, 3, 10, 2, 60)
+	b.record(tenant, 4, 10, 2, 60)
+	a.tick()
+	b.tick()
+	a.tick()
+
+	for name, l := range map[string]testLimiter{"A": a, "B": b} {
+		if s := l.sums(tenant); s.current != 7 {
+			t.Fatalf("instance %s current = %d, want global 7", name, s.current)
+		}
+	}
+	// Each instance now sees 7 of 10 used: only 3 more are admitted between them.
+	if got := a.record(tenant, 5, 10, 2, 60); got != 3 {
+		t.Fatalf("A admitted %d after convergence, want 3", got)
+	}
+}
+
+func TestAggregator_Integration_RolloverReadsPreviousWindow(t *testing.T) {
+	client := newAggregatorTestClient(t)
+	start := windowStart(time.Now(), 60)
+	clock := newFakeClock(start.Add(50 * time.Second))
+	a := newTestLimiter(client, clock)
+	tenant, w := uniqueTenant(t), start.Unix()/60
+	cleanupWindows(t, client, tenant, 1, w, w+1)
+
+	a.record(tenant, 6, 10, 1, 60)
+	a.tick()
+
+	// 200ms into the next window; another instance flushes a late count for the previous one.
+	clock.Set(start.Add(60*time.Second + 200*time.Millisecond))
+	a.tick()
+	if s := a.sums(tenant); s.window != w+1 || s.prev != 6 || s.current != 0 {
+		t.Fatalf("sums after rollover = %+v, want window %d prev 6 current 0", s, w+1)
+	}
+	if err := client.IncrBy(context.Background(), rateLimitKey(tenant, "r", 0, w), 2).Err(); err != nil {
+		t.Fatal(err)
+	}
+	a.tick()
+	if s := a.sums(tenant); s.prev != 8 {
+		t.Fatalf("prev = %d, want 8 (late flush from another instance)", s.prev)
+	}
+
+	// Half way through: prev 8 weighs 4, so 6 more fit under 10.
+	clock.Set(start.Add(90 * time.Second))
+	if got := a.record(tenant, 10, 10, 1, 60); got != 6 {
+		t.Fatalf("admitted %d, want 6", got)
+	}
+}
+
+func TestAggregator_Integration_PreviousWindowSettles(t *testing.T) {
+	client := newAggregatorTestClient(t)
+	start := windowStart(time.Now(), 60)
+	clock := newFakeClock(start.Add(59 * time.Second))
+	l := newTestLimiter(client, clock)
+	tenant, w := uniqueTenant(t), start.Unix()/60
+	cleanupWindows(t, client, tenant, 1, w, w+1)
+
+	l.record(tenant, 5, 100, 1, 60)
+	l.tick()
+	clock.Set(start.Add(62 * time.Second)) // 2s into the next window: prev is final after this read
+	l.tick()
+	if s := l.sums(tenant); s.prev != 5 {
+		t.Fatalf("prev = %d, want 5", s.prev)
+	}
+
+	// Writes to a settled window are not re-read.
+	client.IncrBy(context.Background(), rateLimitKey(tenant, "r", 0, w), 100)
+	l.tick()
+	if s := l.sums(tenant); s.prev != 5 {
+		t.Fatalf("prev = %d after settle, want 5 (not re-read)", s.prev)
+	}
+}
+
+// failingHook fails pipelines and/or reads while the flags are set.
+type failingHook struct {
+	failPipelines atomic.Bool
+	pipelines     atomic.Int32
+}
+
+func (h *failingHook) DialHook(next redis.DialHook) redis.DialHook          { return next }
+func (h *failingHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook { return next }
+func (h *failingHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
 	return func(ctx context.Context, cmds []redis.Cmder) error {
+		h.pipelines.Add(1)
 		if h.failPipelines.Load() {
-			return &net.OpError{Op: "write", Err: fmt.Errorf("injected pipeline failure")}
+			err := &net.OpError{Op: "write", Err: fmt.Errorf("injected pipeline failure")}
+			for _, c := range cmds {
+				c.SetErr(err)
+			}
+			return err
 		}
 		return next(ctx, cmds)
 	}
 }
 
-// Regression: a target whose Redis read fails is skipped for the tick, so its pending rollover sweep
-// (PrevExpireWindows) is not in that tick's pipeline. A successful pipeline carrying only *other*
-// targets' EXPIREs must not clear it, or the previous-window key is left without a TTL forever.
-func TestAggregator_Integration_KeepsPendingSweepForSkippedTarget(t *testing.T) {
+func TestAggregator_Integration_FailedFlushIsRetriedOnce(t *testing.T) {
 	client := newAggregatorTestClient(t)
-	tenantA, tenantB, route := uniqueTenant(t)+"-a", uniqueTenant(t)+"-b", "r"
-	hook := &toggleFailHook{readPrefix: "metergate:rate:" + tenantA + ":"}
-	hook.failPipelines.Store(true)
+	hook := &failingHook{}
 	client.AddHook(hook)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	start := windowStart(time.Now(), 60)
+	clock := newFakeClock(start.Add(5 * time.Second))
+	l := newTestLimiter(client, clock)
+	tenant, w := uniqueTenant(t), start.Unix()/60
+	cleanupWindows(t, client, tenant, 1, w)
 
-	// Start early in a 1-second window so the aggregator observes A's key inside W0.
-	for time.Now().Nanosecond() > 300_000_000 {
-		time.Sleep(10 * time.Millisecond)
+	l.record(tenant, 4, 10, 1, 60)
+	hook.failPipelines.Store(true)
+	l.tick()
+
+	st := l.lookup(TargetKey{TenantID: tenant, RouteID: "r"})
+	if p := st.pending[w&1].Load(); p != 4 {
+		t.Fatalf("pending = %d after a failed flush, want the 4 counts back", p)
 	}
-	w0 := time.Now().Unix()
-	kA0 := shardKey(tenantA, route, w0, 0)
-	kB := shardKey(tenantB, route, w0/stableDivisor, 0)
-	t.Cleanup(func() { client.Del(context.Background(), kA0, kB) })
-	client.Incr(ctx, kA0)
-	client.Incr(ctx, kB)
+	// Still enforced locally: 4 used, 6 left.
+	if got := l.record(tenant, 10, 10, 1, 60); got != 6 {
+		t.Fatalf("admitted %d during the outage, want 6", got)
+	}
 
-	rl := NewRateLimiter(client)
-	rl.Track(tenantA, route, 1, 1)
-	rl.Track(tenantB, route, 1, stableDivisor)
-	rl.StartBackgroundAggregator(ctx)
-
-	// Roll past W0 while every pipeline fails: A now holds PrevExpireWindows=[w0] and kA0 has no TTL.
-	waitFor(t, 2*time.Second, "window rollover past w0", func() bool { return time.Now().Unix() > w0 })
-	time.Sleep(300 * time.Millisecond)
-
-	// A's reads fail (A skipped every tick); then pipelines recover and carry only B's re-queued EXPIRE.
-	hook.failReads.Store(true)
-	time.Sleep(300 * time.Millisecond)
 	hook.failPipelines.Store(false)
-	time.Sleep(300 * time.Millisecond)
-	hook.failReads.Store(false)
-
-	waitFor(t, 2*time.Second, "TTL (or expiry) on A's previous-window key", func() bool {
-		if n, _ := client.Exists(context.Background(), kA0).Result(); n == 0 {
-			return true
-		}
-		return ttlOf(client, kA0) > 0
-	})
+	l.tick()
+	if got := redisTotal(t, client, tenant, 1, w, 60); got != 10 {
+		t.Fatalf("Redis total = %d after recovery, want exactly 10 (no double count)", got)
+	}
 }
 
-// Cluster-mode behaviour: two Data Plane instances share one Redis. Both must converge on the
-// global sum, and concurrent idempotent EXPIREs must leave a valid TTL.
-func TestAggregator_Integration_TwoInstancesConverge(t *testing.T) {
+func TestAggregator_Integration_DegradedModeKeepsLastKnownSums(t *testing.T) {
 	client := newAggregatorTestClient(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	hook := &failingHook{}
+	client.AddHook(hook)
+	start := windowStart(time.Now(), 60)
+	clock := newFakeClock(start.Add(5 * time.Second))
+	l := newTestLimiter(client, clock)
+	tenant, w := uniqueTenant(t), start.Unix()/60
+	cleanupWindows(t, client, tenant, 1, w)
 
-	tenant, route := uniqueTenant(t), "r"
-	rlA, rlB := NewRateLimiter(client), NewRateLimiter(client)
-	for _, rl := range []*RateLimiter{rlA, rlB} {
-		rl.Track(tenant, route, 2, stableDivisor)
-		rl.StartBackgroundAggregator(ctx)
+	// Another instance has used 5.
+	client.IncrBy(context.Background(), rateLimitKey(tenant, "r", 0, w), 5)
+	l.record(tenant, 1, 10, 1, 60)
+	l.tick()
+	if s := l.sums(tenant); s.current != 6 {
+		t.Fatalf("current = %d, want 6", s.current)
 	}
 
-	window := time.Now().Unix() / stableDivisor
-	k0, k1 := shardKey(tenant, route, window, 0), shardKey(tenant, route, window, 1)
-	t.Cleanup(func() { client.Del(context.Background(), k0, k1) })
-
-	client.IncrBy(ctx, k0, 7)
-	client.IncrBy(ctx, k1, 3)
-
-	for name, rl := range map[string]*RateLimiter{"A": rlA, "B": rlB} {
-		rl := rl
-		waitFor(t, 2*time.Second, "instance "+name+" L1 sum == 10", func() bool { v, _ := l1Sum(rl, tenant, route); return v == 10 })
+	hook.failPipelines.Store(true)
+	for i := 0; i < 5; i++ {
+		l.tick()
 	}
-	waitFor(t, 2*time.Second, "TTL on both shards", func() bool { return ttlOf(client, k0) > 0 && ttlOf(client, k1) > 0 })
+	if s := l.sums(tenant); s.current != 6 {
+		t.Fatalf("current = %d during outage, want last known 6", s.current)
+	}
+	if got := l.record(tenant, 10, 10, 1, 60); got != 4 {
+		t.Fatalf("admitted %d during outage, want 4", got)
+	}
 }
 
-// An unreadable Redis must not be mistaken for zero traffic: L1 keeps its last known sum
-// (rate limits keep being enforced) and the target is not counted idle / evicted.
-func TestAggregator_Integration_KeepsLastKnownSumOnRedisReadFailure(t *testing.T) {
+func TestAggregator_Integration_EvictsIdleTargetsAndFlushesStragglers(t *testing.T) {
 	client := newAggregatorTestClient(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	start := windowStart(time.Now(), 3600)
+	clock := newFakeClock(start.Add(time.Second))
+	l := newTestLimiter(client, clock)
+	tenant, w := uniqueTenant(t), start.Unix()/3600
+	cleanupWindows(t, client, tenant, 1, w)
 
-	tenant, route := uniqueTenant(t), "r"
+	l.record(tenant, 1, 10, 1, 3600)
+	l.tick()
+	st := l.lookup(TargetKey{TenantID: tenant, RouteID: "r"})
+
+	clock.Add(idleEvictAfter + time.Second)
+	l.tick()
+	if l.lookup(TargetKey{TenantID: tenant, RouteID: "r"}) != nil {
+		t.Fatal("idle target was not evicted")
+	}
+
+	// A request that loaded the old map just before eviction counts into the old state.
+	st.pending[w&1].Add(1)
+	l.tick()
+	if got := redisTotal(t, client, tenant, 1, w, 3600); got != 2 {
+		t.Fatalf("Redis total = %d, want 2 (straggler flushed from the graveyard)", got)
+	}
+	if len(l.agg.graveyard) != 0 {
+		t.Fatalf("graveyard still holds %d targets", len(l.agg.graveyard))
+	}
+}
+
+func TestAggregator_Integration_FinalFlushOnShutdown(t *testing.T) {
+	client := newAggregatorTestClient(t)
 	rl := NewRateLimiter(client)
-	rl.Track(tenant, route, 1, stableDivisor)
-	rl.StartBackgroundAggregator(ctx)
+	tenant := uniqueTenant(t)
+	w := time.Now().Unix() / 3600
+	cleanupWindows(t, client, tenant, 1, w, w-1)
 
-	k := shardKey(tenant, route, time.Now().Unix()/stableDivisor, 0) // keeps its aggregator-assigned TTL; no cleanup needed
-
-	client.IncrBy(ctx, k, 5)
-	waitFor(t, 2*time.Second, "L1 sum == 5", func() bool { v, _ := l1Sum(rl, tenant, route); return v == 5 })
-
-	// Every subsequent aggregator read now fails with "redis: client is closed".
-	_ = client.Close()
-	time.Sleep(500 * time.Millisecond) // ~5 failing ticks
-
-	if v, ok := l1Sum(rl, tenant, route); !ok || v != 5 {
-		t.Fatalf("expected L1 to keep last known sum 5 during Redis outage, got %d (present=%v)", v, ok)
-	}
-	tShard := rl.targetShards[rl.getShardIndex(tenant, route)]
-	tShard.RLock()
-	_, tracked := tShard.data[TargetKey{TenantID: tenant, RouteID: route}]
-	tShard.RUnlock()
-	if !tracked {
-		t.Fatal("target must remain tracked during a Redis outage")
-	}
-}
-
-// TestRateLimiter_Integration_Accumulate verifies that the background aggregator correctly sums
-// traffic across multiple salt shards (shard_0, shard_1, shard_2) into the local L1 cache.
-func TestRateLimiter_Integration_Accumulate(t *testing.T) {
-	client := newAggregatorTestClient(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	tenant, route := uniqueTenant(t), "route-int"
-	rl := NewRateLimiter(client)
-	shardCount := 3
-	rl.Track(tenant, route, shardCount, stableDivisor)
-	rl.StartBackgroundAggregator(ctx)
-
-	// Simulate raw traffic into the Redis salts (shard_0, shard_1, shard_2)
-	now := time.Now().Unix()
-	window := now / stableDivisor
-
-	shardIncrements := [...]int64{5, 10, 15}
-	var expectedSum int
-	for i, inc := range shardIncrements {
-		k := shardKey(tenant, route, window, i)
-		t.Cleanup(func() { client.Del(context.Background(), k) })
-		client.IncrBy(ctx, k, inc)
-		expectedSum += int(inc)
+	done := rl.StartBackgroundAggregator(ctx)
+	for i := 0; i < 3; i++ {
+		rl.CheckAndRecord(tenant, "r", 1, 10, 3600)
 	}
-
-	// Wait for accumulator to sweep and assert L1 cache reflects expected summation
-	waitFor(t, 2*time.Second, fmt.Sprintf("L1 sum == %d", expectedSum), func() bool {
-		sum, ok := l1Sum(rl, tenant, route)
-		return ok && sum == expectedSum
-	})
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("aggregator did not stop")
+	}
+	if got := redisTotal(t, client, tenant, 1, time.Now().Unix()/3600, 3600); got != 3 {
+		t.Fatalf("Redis total = %d after shutdown, want 3", got)
+	}
 }
