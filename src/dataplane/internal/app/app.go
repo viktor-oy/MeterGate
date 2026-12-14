@@ -12,13 +12,14 @@ import (
 	"net/http/pprof"
 	"net/url"
 	"os"
+	"runtime"
 	"strconv"
 	"time"
 
 	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/cache"
 	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/config"
+	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/engine"
 	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/policy"
-	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/proxy"
 	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/telemetry"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/redis/go-redis/v9"
@@ -28,6 +29,7 @@ const (
 	defaultConfigPath  = "/app/config/metergate.yml"
 	defaultProxyPort   = 8080
 	defaultMetricsPort = 6060
+	defaultKeyHeader   = "x-api-key"
 	drainTimeout       = 10 * time.Second
 )
 
@@ -38,16 +40,14 @@ type App struct {
 	l1        *cache.L1Cache
 	limiter   *policy.RateLimiter
 	policy    *policy.CoreEngine
-	upstream  *url.URL
-	proxyLn   net.Listener
+	engine    engine.Engine
 	metricsLn net.Listener
 	ready     chan struct{}
-
-	disableZeroAlloc bool
 }
 
 // New reads the environment and config exactly as production does, connects to Redis and
-// binds both ports. Port 0 picks a free port.
+// binds both ports. Port 0 picks a free port. IO_ENGINE picks the event loop (default auto)
+// and IO_PIN_CPUS=true pins each loop thread to one CPU (Linux).
 func New() (*App, error) {
 	configPath := os.Getenv("METERGATE_CONFIG_PATH")
 	if configPath == "" {
@@ -58,9 +58,19 @@ func New() (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	upstream, err := url.Parse(cfg.Proxy.UpstreamUrl)
+	upstream, err := upstreamAddr(cfg.Proxy.UpstreamUrl)
 	if err != nil {
-		return nil, fmt.Errorf("invalid upstreamUrl: %w", err)
+		return nil, err
+	}
+	pin := false
+	if v := os.Getenv("IO_PIN_CPUS"); v != "" {
+		if pin, err = strconv.ParseBool(v); err != nil {
+			return nil, fmt.Errorf("IO_PIN_CPUS must be true or false, got %q", v)
+		}
+	}
+	keyHeader := cfg.Server.ApiKeyHeader
+	if keyHeader == "" {
+		keyHeader = defaultKeyHeader
 	}
 
 	proxyPort, err := port("METERGATE_PORT", cfg.Server.Port, defaultProxyPort)
@@ -77,8 +87,7 @@ func New() (*App, error) {
 		return nil, fmt.Errorf("redis: %w", err)
 	}
 
-	a := &App{cfg: cfg, redis: rc, upstream: upstream, ready: make(chan struct{})}
-	a.disableZeroAlloc, _ = strconv.ParseBool(os.Getenv("DISABLE_ZERO_ALLOC"))
+	a := &App{cfg: cfg, redis: rc, ready: make(chan struct{})}
 	a.l1 = cache.NewL1Cache(cfg.Cache.L1.ApiKeyTtlSeconds)
 	a.limiter = policy.NewRateLimiter(rc)
 	if a.policy, err = policy.NewCoreEngine(cfg, a.l1, a.limiter, rc); err != nil {
@@ -86,16 +95,42 @@ func New() (*App, error) {
 		return nil, err
 	}
 
-	if a.proxyLn, err = net.Listen("tcp", ":"+strconv.Itoa(proxyPort)); err != nil {
+	if a.metricsLn, err = net.Listen("tcp", ":"+strconv.Itoa(metricsPort)); err != nil {
 		rc.Close()
 		return nil, err
 	}
-	if a.metricsLn, err = net.Listen("tcp", ":"+strconv.Itoa(metricsPort)); err != nil {
-		a.proxyLn.Close()
+	a.engine, err = engine.New(engine.Config{
+		Name:            os.Getenv("IO_ENGINE"),
+		Port:            proxyPort,
+		Upstream:        upstream,
+		UpstreamTimeout: time.Duration(cfg.Proxy.UpstreamTimeoutMs) * time.Millisecond,
+		Policy:          a.policy,
+		KeyHeader:       keyHeader,
+		PinCPUs:         pin,
+		Grace:           drainTimeout,
+	})
+	if err != nil {
+		a.metricsLn.Close()
 		rc.Close()
 		return nil, err
 	}
 	return a, nil
+}
+
+// upstreamAddr accepts http://host[:port] only: no TLS, and the request URI is forwarded as is.
+func upstreamAddr(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid upstreamUrl: %w", err)
+	}
+	if u.Scheme != "http" || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("upstreamUrl %q: want http://host[:port] with no path", raw)
+	}
+	p := u.Port()
+	if p == "" {
+		p = "80"
+	}
+	return net.JoinHostPort(u.Hostname(), p), nil
 }
 
 // port reads env, then the config value, then the default. An explicit 0 means "any free port".
@@ -113,8 +148,9 @@ func port(env string, configured, def int) (int, error) {
 	return def, nil
 }
 
-func (a *App) ProxyAddr() string   { return a.proxyLn.Addr().String() }
+func (a *App) ProxyAddr() string   { return a.engine.Addr() }
 func (a *App) MetricsAddr() string { return a.metricsLn.Addr().String() }
+func (a *App) EngineName() string  { return a.engine.Name() }
 
 // Ready is closed once both servers accept traffic.
 func (a *App) Ready() <-chan struct{} { return a.ready }
@@ -124,12 +160,10 @@ func (a *App) Ready() <-chan struct{} { return a.ready }
 func (a *App) Run(ctx context.Context) error {
 	defer a.redis.Close()
 
-	if a.disableZeroAlloc {
-		slog.Warn("DISABLE_ZERO_ALLOC chaos flag is ENABLED. sync.Pool is bypassed.")
-	}
-	telemetry.DataplaneInfo.WithLabelValues(strconv.FormatBool(a.disableZeroAlloc)).Set(1)
+	telemetry.SetDataplaneInfo(a.engine.Name())
+	slog.Info("I/O engine selected", "engine", a.engine.Name(), "loops", a.engine.Loops(), "gomaxprocs", runtime.GOMAXPROCS(0))
 
-	// The aggregator outlives the traffic server so the last counts are flushed after the drain.
+	// The aggregator outlives the traffic loops so the last counts are flushed after the drain.
 	aggCtx, stopAgg := context.WithCancel(context.Background())
 	aggDone := a.limiter.StartBackgroundAggregator(aggCtx)
 	sweepCtx, stopSweep := context.WithCancel(context.Background())
@@ -137,37 +171,43 @@ func (a *App) Run(ctx context.Context) error {
 	defer stopSweep()
 
 	diag := &http.Server{Handler: a.diagnostics()}
-	traffic := &http.Server{
-		Handler: proxy.NewProxyHandler(a.policy, proxy.NewMeterGateProxy(a.upstream, a.disableZeroAlloc)),
-	}
-
-	errc := make(chan error, 2)
-	serve := func(name string, srv *http.Server, ln net.Listener) {
-		slog.Info("Starting "+name, "addr", ln.Addr().String())
-		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errc <- fmt.Errorf("%s: %w", name, err)
+	diagErr := make(chan error, 1)
+	go func() {
+		slog.Info("Starting diagnostics server", "addr", a.metricsLn.Addr().String())
+		if err := diag.Serve(a.metricsLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			diagErr <- fmt.Errorf("diagnostics server: %w", err)
 		}
-	}
-	go serve("diagnostics server", diag, a.metricsLn)
-	go serve("MeterGate Data Plane", traffic, a.proxyLn)
+	}()
+
+	trafficCtx, stopTraffic := context.WithCancel(ctx)
+	defer stopTraffic()
+	trafficErr := make(chan error, 1)
+	slog.Info("Starting MeterGate Data Plane", "addr", a.engine.Addr())
+	go func() { trafficErr <- a.engine.Run(trafficCtx) }()
 	close(a.ready)
 
 	var runErr error
 	select {
 	case <-ctx.Done():
 		slog.Info("Shutdown signal received, draining traffic...")
-	case runErr = <-errc:
-		slog.Error("Server failed", "error", runErr)
+		runErr = <-trafficErr
+	case runErr = <-trafficErr:
+		if runErr == nil {
+			runErr = errors.New("traffic engine stopped")
+		}
+	case runErr = <-diagErr:
+		stopTraffic()
+		<-trafficErr
+	}
+	if runErr != nil {
+		slog.Error("Data Plane failed", "error", runErr)
 	}
 
-	drainCtx, cancel := context.WithTimeout(context.Background(), drainTimeout)
-	defer cancel()
-	if err := traffic.Shutdown(drainCtx); err != nil {
-		slog.Error("Traffic server forced to shutdown", "error", err)
-	}
 	stopAgg()
 	<-aggDone
-	if err := diag.Shutdown(drainCtx); err != nil {
+	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := diag.Shutdown(shutCtx); err != nil {
 		slog.Error("Diagnostics server forced to shutdown", "error", err)
 	}
 	slog.Info("All servers gracefully stopped.")

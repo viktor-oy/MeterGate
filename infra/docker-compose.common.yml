@@ -41,7 +41,7 @@ services:
       - METERGATE_PORT=8080
       - REDIS_HOST=redis:6379
       - METERGATE_CONFIG_PATH=/app/config/metergate.yml
-      - DISABLE_ZERO_ALLOC=false
+      - IO_ENGINE=${IO_ENGINE:-auto}
       - METERGATE_KEY_HASH_SECRET=${METERGATE_KEY_HASH_SECRET:-local-demo-secret-change-me}
     volumes:
       - ./metergate.yml:/app/config/metergate.yml:ro

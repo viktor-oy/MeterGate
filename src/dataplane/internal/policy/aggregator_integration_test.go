@@ -16,17 +16,13 @@ import (
 
 func newAggregatorTestClient(t *testing.T) *redis.Client {
 	t.Helper()
-	redisURL := os.Getenv("REDIS_URL")
-	if redisURL == "" {
-		redisURL = "redis://localhost:6379"
+	addr := os.Getenv("REDIS_HOST") // same variable as the Data Plane and the root suite
+	if addr == "" {
+		addr = "localhost:6379"
 	}
-	opts, err := redis.ParseURL(redisURL)
-	if err != nil {
-		t.Fatalf("Failed to parse REDIS_URL: %v", err)
-	}
-	client := redis.NewClient(opts)
+	client := redis.NewClient(&redis.Options{Addr: addr})
 	if err := client.Ping(context.Background()).Err(); err != nil {
-		t.Fatalf("Redis not reachable at %s: %v", redisURL, err)
+		t.Fatalf("Redis not reachable at %s: %v", addr, err)
 	}
 	t.Cleanup(func() { _ = client.Close() })
 	return client

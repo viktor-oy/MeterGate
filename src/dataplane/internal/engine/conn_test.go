@@ -455,6 +455,36 @@ func TestSession_UpstreamFailures(t *testing.T) {
 			t.Fatalf("got %q", got)
 		}
 	})
+	t.Run("retry whose dial fails is a 502, not another retry", func(t *testing.T) {
+		h := newHarness(t)
+		h.clientSends(getReq)
+		h.connect(true)
+		h.flush()
+		h.fx |= h.s.upstreamEOF(h.now)
+		h.take(fxRelease)
+		h.take(fxConnect)
+		h.fx |= h.s.upstreamFailed(h.now) // dial fails before upstreamConnected
+		h.flush()
+		if h.take(fxConnect) || !strings.HasPrefix(h.clientGot(), "HTTP/1.1 502 ") {
+			t.Fatalf("fx %b, want one 502", h.fx)
+		}
+	})
+	t.Run("next request's dial failure is not treated as stale", func(t *testing.T) {
+		h := newHarness(t)
+		h.clientSends(getReq)
+		h.connect(true)
+		h.flush()
+		h.upstreamSends(okResp)
+		h.take(fxRelease)
+		h.clientGot()
+		h.clientSends(getReq)
+		h.take(fxConnect)
+		h.fx |= h.s.upstreamFailed(h.now)
+		h.flush()
+		if h.take(fxConnect) || !strings.HasPrefix(h.clientGot(), "HTTP/1.1 502 ") {
+			t.Fatalf("fx %b state %d, want a 502 without retry", h.fx, h.s.st)
+		}
+	})
 	t.Run("failure mid-response closes the client", func(t *testing.T) {
 		h := newHarness(t)
 		h.clientSends(getReq)

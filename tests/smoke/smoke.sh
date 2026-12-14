@@ -53,7 +53,6 @@ echo "Building and starting Data Plane..."
 cd src/dataplane
 export REDIS_HOST="localhost:6379"
 export METERGATE_UPSTREAM_URL="http://localhost:8000"
-export DISABLE_ZERO_ALLOC="false"
 mise x -- go build -o ../../bin/test-dataplane cmd/dataplane/main.go
 cd ../..
 

@@ -20,16 +20,17 @@ import (
 	"math"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
+
+// Keep in sync with engine.ChaosHeader in the Data Plane.
+const chaosHeader = "X-MeterGate-Chaos-Disable-Zero-Alloc"
 
 // Keep in sync with prometheus-alerts.yaml.
 const (
@@ -46,8 +47,7 @@ var (
 	flagQPS         = flag.Int("qps", 3000, "Target requests per second (M3-safe default)")
 	flagDuration    = flag.Duration("duration", 30*time.Second, "How long to sustain load")
 	flagConcurrency = flag.Int("concurrency", 50, "Number of parallel worker goroutines (max in-flight requests)")
-	flagChaos       = flag.Bool("chaos", false, "Require the Data Plane to run with DISABLE_ZERO_ALLOC=true (offers to restart `make dev` if not); SLO breach does not fail the exit code")
-	flagDevLog      = flag.String("dev-log", filepath.Join(os.TempDir(), "metergate-dev-chaos.log"), "Log file for a dev environment restarted by --chaos")
+	flagChaos       = flag.Bool("chaos", false, "Send "+chaosHeader+": true on every request, so proxied requests use fresh heap buffers; SLO breach does not fail the exit code")
 	flagReport      = flag.String("report", "docs/benchmark_report.md", "Path to write Markdown report (empty to skip)")
 )
 
@@ -253,145 +253,6 @@ func resolveAPIKey(explicit string) string {
 	return seed.Bench.APIKey.Plaintext
 }
 
-type dataPlaneState int
-
-const (
-	dpUnreachable dataPlaneState = iota // metrics port not answering
-	dpUnknown                           // older build without metergate_dataplane_info
-	dpNormal
-	dpChaos // DISABLE_ZERO_ALLOC=true
-)
-
-func (s dataPlaneState) String() string {
-	return [...]string{"not running", "running (build without metergate_dataplane_info — flags unknown)",
-		"running with DISABLE_ZERO_ALLOC=false", "running with DISABLE_ZERO_ALLOC=true"}[s]
-}
-
-func probeDataPlane(metricsURL string) dataPlaneState {
-	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get(metricsURL)
-	if err != nil {
-		return dpUnreachable
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return dpUnreachable
-	}
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		name, labels, value, ok := parseSampleLine(scanner.Text())
-		if !ok || name != "metergate_dataplane_info" || value != 1 {
-			continue
-		}
-		if labels["disable_zero_alloc"] == "true" {
-			return dpChaos
-		}
-		return dpNormal
-	}
-	return dpUnknown
-}
-
-// ensureChaosDataPlane asks before restarting `make dev OVERRIDE=1` with
-// DISABLE_ZERO_ALLOC=true, unless the DP already runs that way.
-func ensureChaosDataPlane(metricsURL, logPath string) error {
-	state := probeDataPlane(metricsURL)
-	fmt.Printf("→ Data Plane  : %s\n", state)
-	if state == dpChaos {
-		return nil
-	}
-
-	restartCmd := "DISABLE_ZERO_ALLOC=true make dev OVERRIDE=1"
-	if owner := dockerOwnedPort(8080); owner != "" {
-		return fmt.Errorf("port 8080 is served by %q (containerised Data Plane). `make dev OVERRIDE=1` would kill that "+
-			"port forwarder, so set DISABLE_ZERO_ALLOC=true on the dataplane service in infra/docker-compose.common.yml "+
-			"and recreate it instead", owner)
-	}
-	if !stdinIsTerminal() {
-		return fmt.Errorf("Data Plane is %s and stdin is not a terminal, so I can't ask before restarting it; run `%s` first", state, restartCmd)
-	}
-	if _, err := os.Stat("Makefile"); err != nil {
-		return fmt.Errorf("run the load test from the repository root (Makefile not found)")
-	}
-
-	fmt.Println()
-	fmt.Printf("  Chaos mode needs the Data Plane started with DISABLE_ZERO_ALLOC=true, but it is %s.\n", state)
-	fmt.Printf("  I can run `%s` in the background. That will:\n", restartCmd)
-	fmt.Println("    • kill whatever listens on :3000 and :8080 (including a `make dev` you already have running)")
-	fmt.Println("    • re-run infra-deps-up: docker compose up, `prisma db push --accept-data-loss`, and the seed")
-	fmt.Println("    • start the Control Plane and Data Plane, which keep running after this load test exits")
-	fmt.Print("  Restart the dev environment now? [y/N] ")
-	answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-	if a := strings.ToLower(strings.TrimSpace(answer)); a != "y" && a != "yes" {
-		return fmt.Errorf("restart declined; run `%s` yourself, then re-run with --chaos", restartCmd)
-	}
-
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return fmt.Errorf("open dev log: %w", err)
-	}
-	defer logFile.Close()
-
-	cmd := exec.Command("make", "dev", "OVERRIDE=1")
-	cmd.Env = append(os.Environ(), "DISABLE_ZERO_ALLOC=true")
-	cmd.Stdout, cmd.Stderr = logFile, logFile
-	// New session, so Ctrl+C here doesn't kill make dev too.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start `make dev`: %w", err)
-	}
-	exited := make(chan error, 1)
-	go func() { exited <- cmd.Wait() }()
-
-	fmt.Printf("  ↻ Restarting (PID %d, logs: %s)", cmd.Process.Pid, logPath)
-	deadline := time.Now().Add(3 * time.Minute) // go run + prisma push/seed are slow
-	for time.Now().Before(deadline) {
-		select {
-		case err := <-exited:
-			fmt.Println()
-			return fmt.Errorf("`make dev` exited early (%v); see %s", err, logPath)
-		case <-time.After(time.Second):
-		}
-		fmt.Print(".")
-		if probeDataPlane(metricsURL) == dpChaos {
-			fmt.Printf("\n  ✓ Data Plane is up with DISABLE_ZERO_ALLOC=true. Stop the dev environment later with: kill %d\n", cmd.Process.Pid)
-			return nil
-		}
-	}
-	fmt.Println()
-	return fmt.Errorf("Data Plane did not report DISABLE_ZERO_ALLOC=true within 3m; see %s (dev environment left running, PID %d)", logPath, cmd.Process.Pid)
-}
-
-// stdinIsTerminal shells out to `test -t 0`. Checking for a char device isn't
-// enough because /dev/null is one too.
-func stdinIsTerminal() bool {
-	cmd := exec.Command("sh", "-c", "test -t 0")
-	cmd.Stdin = os.Stdin
-	return cmd.Run() == nil
-}
-
-// dockerOwnedPort returns the process name if a container port forwarder
-// (Colima, Docker Desktop, ...) is listening on port.
-func dockerOwnedPort(port int) string {
-	out, err := exec.Command("lsof", "-nP", fmt.Sprintf("-iTCP:%d", port), "-sTCP:LISTEN", "-Fc").Output()
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(out), "\n") {
-		name, ok := strings.CutPrefix(line, "c")
-		if !ok {
-			continue
-		}
-		lower := strings.ToLower(name)
-		for _, marker := range []string{"docker", "limactl", "lima", "colima", "vpnkit", "gvproxy", "ssh", "rancher", "podman"} {
-			if strings.Contains(lower, marker) {
-				return name
-			}
-		}
-	}
-	return ""
-}
-
 type runStats struct {
 	scheduled  int64 // what the target QPS called for
 	sent       int64
@@ -426,6 +287,7 @@ func (s runStats) otherStatuses() string {
 
 func runWorkers(
 	target, method, apiKey string,
+	chaos bool,
 	duration time.Duration,
 	qps, concurrency int,
 	rec *latencyRecorder,
@@ -500,6 +362,9 @@ func runWorkers(
 				// Needed for POST routes like /graphql
 				if method == http.MethodPost {
 					req.Header.Set("Content-Type", "application/json")
+				}
+				if chaos {
+					req.Header.Set(chaosHeader, "true")
 				}
 
 				start := time.Now()
@@ -761,11 +626,7 @@ func main() {
 	fmt.Printf("→ Metrics URL : %s\n", *flagMetricsURL)
 	fmt.Printf("→ QPS         : %d for %s with %d workers\n", *flagQPS, *flagDuration, *flagConcurrency)
 	if *flagChaos {
-		fmt.Println("⚡ Chaos mode ON — Data Plane must run with DISABLE_ZERO_ALLOC=true; SLO breaches will not fail the exit code")
-		if err := ensureChaosDataPlane(*flagMetricsURL, *flagDevLog); err != nil {
-			fmt.Fprintf(os.Stderr, "✗ Chaos preflight: %v\n", err)
-			os.Exit(2)
-		}
+		fmt.Printf("⚡ Chaos mode ON — every request sends %s: true; SLO breaches will not fail the exit code\n", chaosHeader)
 	}
 	fmt.Println()
 
@@ -790,7 +651,7 @@ func main() {
 
 	rec := &latencyRecorder{}
 	start := time.Now()
-	stats := runWorkers(target, *flagMethod, apiKey, *flagDuration, *flagQPS, *flagConcurrency, rec)
+	stats := runWorkers(target, *flagMethod, apiKey, *flagChaos, *flagDuration, *flagQPS, *flagConcurrency, rec)
 	elapsed := time.Since(start)
 
 	slos := make([]sloResult, len(specs))

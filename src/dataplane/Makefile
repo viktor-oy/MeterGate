@@ -4,7 +4,7 @@ check-escapes:
 	@echo "Running Escape Analysis (Enforcing Zero-Allocation on Hot Path)..."
 	@go build -gcflags="-m" ./... 2>&1 | \
 		grep "escapes to heap" | \
-		grep -E "^(internal/policy|internal/cache|internal/proxy|internal/engine)/" | \
+		grep -E "^(internal/policy|internal/cache|internal/engine)/" | \
 		grep -vF -f .escapeignore > .escapes_filtered || true; \
 	if [ -s .escapes_filtered ]; then \
 		echo "ERROR: Heap allocation detected in hot path!"; \

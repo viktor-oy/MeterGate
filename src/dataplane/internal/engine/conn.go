@@ -260,6 +260,8 @@ func (s *session) admit(d policy.PolicyDecision, now int64) effect {
 		return 0
 	}
 	s.st = stConnect
+	s.upReused = false // a dial that fails before attaching is not a stale pooled connection
+	s.respHeadDone, s.respStarted = false, false
 	s.lastUpstream = now
 	return fxConnect
 }
@@ -425,6 +427,7 @@ func (s *session) upstreamFailed(now int64) effect {
 		// A pooled keep-alive connection went stale; resend once on a new one.
 		s.hasUpstream = false
 		s.freshUpstream = true
+		s.upReused = false // only once
 		s.st = stConnect
 		s.lastUpstream = now
 		return fxRelease | fxConnect

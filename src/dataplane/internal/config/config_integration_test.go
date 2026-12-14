@@ -4,6 +4,7 @@ package config_test
 
 import (
 	"context"
+	"os"
 	"sync"
 	"testing"
 
@@ -14,7 +15,9 @@ import (
 // The rate-limit hot path must not pay TCP connection setup: InitRedisClient returns with the warm
 // floor already dialled, and a concurrent burst within that floor opens no new connections.
 func TestInitRedisClient_Integration_PrewarmsPool(t *testing.T) {
-	t.Setenv("REDIS_HOST", "localhost:6379")
+	if os.Getenv("REDIS_HOST") == "" {
+		t.Setenv("REDIS_HOST", "localhost:6379")
+	}
 	t.Setenv("REDIS_POOL_SIZE", "64")
 	t.Setenv("REDIS_MIN_IDLE_CONNS", "48")
 

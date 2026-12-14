@@ -5,9 +5,6 @@ aggregator.go
 make(map
 make([]*cacheShard
 &RateLimiter
-&MeterGateProxy
-&bufferPoolAdapter
-&ProxyHandler
 make([]config.RouteConfig
 string(keyHash[:])
 data escapes to heap
@@ -22,8 +19,6 @@ metergate:cache:apikey:
 make([]byte, 32768)
 []string{...}
 context.backgroundCtx{}
-&httputil.ReverseProxy
-new([32768]byte)
 append escapes to heap
 &targetState
 &session{
@@ -35,3 +30,13 @@ make([]byte, 0, 32768)
 make([]byte, 4096)
 ([]byte)("GET")
 make([]byte, len(stringslite.s))
+internal/engine/engine.go:
+internal/engine/reactor_setup.go:
+&epollPoller{
+&kqueuePoller{
+make([]unix.EpollEvent
+make([]unix.Kevent_t
+"error" escapes
+syscall.Errno(
+"loop" escapes
+l.idx escapes

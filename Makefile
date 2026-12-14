@@ -140,7 +140,7 @@ test-telemetry:
 # Short names (QPS, DURATION, CONCURRENCY, CHAOS) and LOAD_TEST_* names are both accepted.
 #   make load-test                              # M3-safe defaults: 3000 QPS for 30s, 50 workers
 #   make load-test QPS=5000 DURATION=60s        # Custom run
-#   make load-test CHAOS=true                   # Needs DP with DISABLE_ZERO_ALLOC=true (offers y/N restart of make dev); breach does not fail exit code
+#   make load-test CHAOS=true                   # Every request sends X-MeterGate-Chaos-Disable-Zero-Alloc: true; breach does not fail exit code
 LOAD_TEST_QPS         ?= $(or $(QPS),3000)
 LOAD_TEST_DURATION    ?= $(or $(DURATION),30s)
 LOAD_TEST_CONCURRENCY ?= $(or $(CONCURRENCY),50)

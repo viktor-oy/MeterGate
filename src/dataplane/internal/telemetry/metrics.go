@@ -56,13 +56,18 @@ var (
 	}, []string{"cache_level", "result"})
 )
 
-// DataplaneInfo is a constant-1 "info" metric (Prometheus build_info pattern) exposing runtime flags
-// on the internal metrics port, so tooling such as the load test can verify how the Data Plane was
-// started without reaching into its process environment.
+// DataplaneInfo is a constant-1 "info" metric (Prometheus build_info pattern) naming the I/O engine
+// in use, so dashboards can label series and tooling can check how the Data Plane started.
 var DataplaneInfo = promauto.NewGaugeVec(prometheus.GaugeOpts{
 	Name: "metergate_dataplane_info",
-	Help: "Data Plane runtime flags; the value is always 1",
-}, []string{"disable_zero_alloc"})
+	Help: "Data Plane runtime settings; the value is always 1",
+}, []string{"io_engine"})
+
+// SetDataplaneInfo replaces the info series (tests start several engines in one process).
+func SetDataplaneInfo(ioEngine string) {
+	DataplaneInfo.Reset()
+	DataplaneInfo.WithLabelValues(ioEngine).Set(1)
+}
 
 var lastRateLimitAggregation atomic.Int64
 
