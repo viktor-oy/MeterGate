@@ -68,6 +68,8 @@ type session struct {
 	retryable  bool // whole request still in cin, so it can be resent on a fresh connection
 	decision   policy.PolicyDecision
 	evalCtx    policy.EvaluationContext // copied, for the off-loop path
+	slot       bool                     // holds an overload limiter slot
+	upStart    int64                    // when the request was cleared to go upstream
 
 	// Upstream side.
 	hasUpstream   bool
@@ -231,6 +233,15 @@ func (s *session) parseRequest(now int64) effect {
 		s.useHeapBuffers()
 	}
 
+	if s.overloaded() {
+		if s.bodyLeft > 0 {
+			s.closeAfter = true
+		}
+		s.cout = appendResponse(s.cout, 503, nil, time.Second, s.closeAfter)
+		s.finishRequest()
+		return 0
+	}
+
 	ec := s.cfg.gate.evalContext(h)
 	d, ok := s.cfg.gate.tryAdmit(ec)
 	if !ok {
@@ -267,9 +278,33 @@ func (s *session) admit(d policy.PolicyDecision, now int64) effect {
 	s.st = stConnect
 	s.upReused = false // a dial that fails before attaching is not a stale pooled connection
 	s.respHeadDone, s.respStarted = false, false
-	s.lastUpstream = now
+	s.lastUpstream, s.upStart = now, now
 	return fxConnect
 }
+
+// overloaded asks the limiter for a slot, held until the request finishes; true means shed.
+// It runs before the policy, so shed requests use no quota.
+func (s *session) overloaded() bool {
+	lim := s.cfg.gate.limiter
+	if lim == nil {
+		return false
+	}
+	if !lim.Acquire() {
+		return true
+	}
+	s.slot = true
+	return false
+}
+
+func (s *session) releaseSlot() {
+	if s.slot {
+		s.slot = false
+		s.cfg.gate.limiter.Release()
+	}
+}
+
+// abandon is called by the engine when it closes the client, whatever the state.
+func (s *session) abandon() { s.releaseSlot() }
 
 // extendBody marks newly received body bytes as ready to forward.
 func (s *session) extendBody() {
@@ -291,6 +326,7 @@ func (s *session) fail(code int) effect {
 
 // finishRequest drops the request from cin and waits for the next one (or closes).
 func (s *session) finishRequest() {
+	s.releaseSlot()
 	if s.bodyLeft > 0 {
 		s.closeAfter = true
 	}
@@ -369,6 +405,9 @@ func (s *session) upstreamRead(n int, now int64) effect {
 		s.respLeft = int64(cl)
 	}
 	s.upReusable = !r.ConnectionClose() && s.respLeft != -2
+	if s.slot {
+		s.cfg.gate.limiter.Sample(time.Duration(now - s.upStart))
+	}
 	s.cout = appendResponseHead(s.cout, s.uin[:end], &s.decision, s.closeAfter && !r.ConnectionClose())
 	s.respHeadDone, s.respStarted = true, true
 	return s.forwardBody(s.uin[end:], now)
@@ -443,6 +482,9 @@ func (s *session) upstreamFailed(now int64) effect {
 // upstreamBroken drops the upstream and answers with code if nothing was sent yet.
 func (s *session) upstreamBroken(code int) effect {
 	s.upReusable = false
+	if s.slot {
+		s.cfg.gate.limiter.Fail()
+	}
 	if s.respStarted {
 		s.finishRequest()
 		s.st = stClosing

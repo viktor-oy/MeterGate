@@ -83,3 +83,33 @@ func TestShieldSettings(t *testing.T) {
 		})
 	}
 }
+
+func TestOverloadSettings(t *testing.T) {
+	if l, err := overloadSettings(); l != nil || err != nil {
+		t.Fatalf("unset = %v %v, want shedding off", l, err)
+	}
+	t.Setenv("OVERLOAD_MAX_INFLIGHT", "4")
+	l, err := overloadSettings()
+	if err != nil || l.Limit() != 4 {
+		t.Fatalf("max 4 = %v %v", l, err)
+	}
+	for i := 0; i < 50; i++ { // the default floor of 8 is capped at the max
+		l.Fail()
+		l.Tick()
+	}
+	if l.Limit() != 4 {
+		t.Fatalf("limit %d after failures, want the floor min(8, 4)", l.Limit())
+	}
+	for env, bad := range map[string]string{
+		"OVERLOAD_MAX_INFLIGHT":      "0",
+		"OVERLOAD_MIN_INFLIGHT":      "5",
+		"OVERLOAD_LATENCY_TOLERANCE": "NaN",
+	} {
+		t.Run(env, func(t *testing.T) {
+			t.Setenv(env, bad)
+			if _, err := overloadSettings(); err == nil || !strings.Contains(err.Error(), env) {
+				t.Fatalf("%s=%s: err = %v", env, bad, err)
+			}
+		})
+	}
+}

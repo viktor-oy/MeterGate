@@ -4,12 +4,14 @@ import (
 	"context"
 	"strings"
 
+	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/overload"
 	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/policy"
 	"github.com/valyala/fasthttp"
 )
 
 // gate decides whether a request may go upstream.
 type gate struct {
+	limiter   *overload.Limiter // nil: never shed
 	policy    policy.Engine
 	keyHeader string
 }

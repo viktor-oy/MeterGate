@@ -8,6 +8,10 @@
 // The DP histograms count from process start, so /metrics is scraped before
 // and after the run and only the difference is used.
 //
+// Overload scenario: --upstream-wait=200ms appends ?wait=200ms, so the whoami upstream answers
+// slowly. The report then shows what the Data Plane shed and how its concurrency limit moved
+// (with OVERLOAD_MAX_INFLIGHT set on the Data Plane).
+//
 //	go run scripts/benchmark/loadtest.go [flags]
 package main
 
@@ -39,16 +43,17 @@ const (
 )
 
 var (
-	flagTarget      = flag.String("target", "http://localhost:8080", "Data Plane proxy base URL")
-	flagMetricsURL  = flag.String("metrics-url", "http://localhost:6060/metrics", "Data Plane Prometheus /metrics URL")
-	flagAPIKey      = flag.String("api-key", "", "API key (x-api-key header). Omit to auto-read from seed.json")
-	flagRoute       = flag.String("route", "/graphql", "Path to send requests to")
-	flagMethod      = flag.String("method", "POST", "HTTP method")
-	flagQPS         = flag.Int("qps", 3000, "Target requests per second (M3-safe default)")
-	flagDuration    = flag.Duration("duration", 30*time.Second, "How long to sustain load")
-	flagConcurrency = flag.Int("concurrency", 50, "Number of parallel worker goroutines (max in-flight requests)")
-	flagChaos       = flag.Bool("chaos", false, "Send "+chaosHeader+": true on every request, so proxied requests use fresh heap buffers; SLO breach does not fail the exit code")
-	flagReport      = flag.String("report", "docs/benchmark_report.md", "Path to write Markdown report (empty to skip)")
+	flagTarget       = flag.String("target", "http://localhost:8080", "Data Plane proxy base URL")
+	flagMetricsURL   = flag.String("metrics-url", "http://localhost:6060/metrics", "Data Plane Prometheus /metrics URL")
+	flagAPIKey       = flag.String("api-key", "", "API key (x-api-key header). Omit to auto-read from seed.json")
+	flagRoute        = flag.String("route", "/graphql", "Path to send requests to")
+	flagMethod       = flag.String("method", "POST", "HTTP method")
+	flagQPS          = flag.Int("qps", 3000, "Target requests per second (M3-safe default)")
+	flagDuration     = flag.Duration("duration", 30*time.Second, "How long to sustain load")
+	flagConcurrency  = flag.Int("concurrency", 50, "Number of parallel worker goroutines (max in-flight requests)")
+	flagChaos        = flag.Bool("chaos", false, "Send "+chaosHeader+": true on every request, so proxied requests use fresh heap buffers; SLO breach does not fail the exit code")
+	flagReport       = flag.String("report", "docs/benchmark_report.md", "Path to write Markdown report (empty to skip)")
+	flagUpstreamWait = flag.Duration("upstream-wait", 0, "Append ?wait=<d> so the whoami upstream answers slowly (overload scenario)")
 )
 
 // latencyRecorder collects client-side latencies from all workers.
@@ -253,6 +258,63 @@ func resolveAPIKey(explicit string) string {
 	return seed.Bench.APIKey.Plaintext
 }
 
+// scrapeValue reads one unlabelled gauge or counter from /metrics.
+func scrapeValue(metricsURL, name string) (float64, error) {
+	resp, err := http.Get(metricsURL) //nolint:gosec // internal diagnostic endpoint
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		if n, labels, v, ok := parseSampleLine(scanner.Text()); ok && n == name && len(labels) == 0 {
+			return v, nil
+		}
+	}
+	return 0, fmt.Errorf("%s not exported", name)
+}
+
+type limitRange struct {
+	min, max float64
+	samples  int
+	err      error
+}
+
+// sampleLimit scrapes the overload concurrency limit every 250ms until stop is closed.
+func sampleLimit(stop <-chan struct{}) <-chan limitRange {
+	out := make(chan limitRange, 1)
+	go func() {
+		r := limitRange{min: math.Inf(1), max: math.Inf(-1)}
+		t := time.NewTicker(250 * time.Millisecond)
+		defer t.Stop()
+		for {
+			if v, err := scrapeValue(*flagMetricsURL, "metergate_overload_concurrency_limit"); err != nil {
+				r.err = err
+			} else {
+				r.min, r.max, r.samples = math.Min(r.min, v), math.Max(r.max, v), r.samples+1
+			}
+			select {
+			case <-stop:
+				out <- r
+				return
+			case <-t.C:
+			}
+		}
+	}()
+	return out
+}
+
+func (r limitRange) String() string {
+	switch {
+	case r.samples == 0:
+		return fmt.Sprintf("not scraped (%v)", r.err)
+	case r.max == 0:
+		return "shedding off (OVERLOAD_MAX_INFLIGHT unset)"
+	}
+	return fmt.Sprintf("%.0f–%.0f (%d samples)", r.min, r.max, r.samples)
+}
+
 type runStats struct {
 	scheduled  int64 // what the target QPS called for
 	sent       int64
@@ -263,6 +325,16 @@ type runStats struct {
 }
 
 func (s runStats) status(code int) int64 { return s.statuses[code] }
+
+func (s runStats) ok2xx() int64 {
+	var n int64
+	for c, v := range s.statuses {
+		if c/100 == 2 {
+			n += v
+		}
+	}
+	return n
+}
 
 // otherStatuses lists the codes the report doesn't already show on their own line.
 func (s runStats) otherStatuses() string {
@@ -290,7 +362,7 @@ func runWorkers(
 	chaos bool,
 	duration time.Duration,
 	qps, concurrency int,
-	rec *latencyRecorder,
+	rec, rec2xx *latencyRecorder,
 ) runStats {
 	client := &http.Client{
 		Timeout: 5 * time.Second,
@@ -377,7 +449,11 @@ func runWorkers(
 				// Drain first, or the connection can't be reused.
 				_, _ = io.Copy(io.Discard, resp.Body)
 				resp.Body.Close()
-				rec.record(time.Since(start))
+				took := time.Since(start)
+				rec.record(took)
+				if resp.StatusCode/100 == 2 {
+					rec2xx.record(took)
+				}
 
 				statusMu.Lock()
 				statuses[resp.StatusCode]++
@@ -475,6 +551,30 @@ type report struct {
 	localP99    float64
 	slos        []sloResult
 	chaos       bool
+	overload    overloadResult
+}
+
+type overloadResult struct {
+	upstreamWait time.Duration
+	shedDelta    float64
+	shedErr      error
+	limits       limitRange
+	goodput      float64 // 2xx per second
+	p99ok        float64 // 2xx only
+}
+
+func (o overloadResult) shed() string {
+	if o.shedErr != nil {
+		return fmt.Sprintf("not scraped (%v)", o.shedErr)
+	}
+	return fmt.Sprintf("+%.0f", o.shedDelta)
+}
+
+func (o overloadResult) wait() string {
+	if o.upstreamWait == 0 {
+		return "none"
+	}
+	return o.upstreamWait.String() + " (whoami ?wait=)"
 }
 
 func (r report) overall() string {
@@ -529,6 +629,14 @@ func (r report) print() {
 	fmt.Printf("  No response    : %d\n", s.transport)
 	fmt.Printf("  Local P99      : %s (client-observed, responses only)\n", fmtDur(r.localP99))
 	fmt.Println()
+	o := r.overload
+	fmt.Println("  Overload control:")
+	fmt.Printf("    Upstream wait : %s\n", o.wait())
+	fmt.Printf("    503 shed      : %d (shed_total %s)\n", s.status(http.StatusServiceUnavailable), o.shed())
+	fmt.Printf("    Limit range   : %s\n", o.limits)
+	fmt.Printf("    2xx goodput   : %.0f/s\n", o.goodput)
+	fmt.Printf("    2xx P99       : %s\n", fmtDur(o.p99ok))
+	fmt.Println()
 	fmt.Println("  SLO Results (Data Plane /metrics, this run only):")
 	for _, slo := range r.slos {
 		fmt.Printf("    %s %-16s %s\n", slo.icon(), slo.name, slo.detail())
@@ -568,6 +676,16 @@ func (r report) writeMarkdown(path string) error {
 	fmt.Fprintf(&sb, "| Other status codes | %s |\n", s.otherStatuses())
 	fmt.Fprintf(&sb, "| No response (transport errors) | %d |\n", s.transport)
 	fmt.Fprintf(&sb, "| Local Client P99 | %s |\n", fmtDur(r.localP99))
+
+	o := r.overload
+	sb.WriteString("\n## Overload Control\n\n")
+	sb.WriteString("| Metric | Value |\n|---|---|\n")
+	fmt.Fprintf(&sb, "| Upstream wait | %s |\n", o.wait())
+	fmt.Fprintf(&sb, "| 503 shed (client) | %d |\n", s.status(http.StatusServiceUnavailable))
+	fmt.Fprintf(&sb, "| metergate_overload_shed_total | %s |\n", o.shed())
+	fmt.Fprintf(&sb, "| Concurrency limit range | %s |\n", o.limits)
+	fmt.Fprintf(&sb, "| 2xx goodput | %.0f/s |\n", o.goodput)
+	fmt.Fprintf(&sb, "| 2xx P99 | %s |\n", fmtDur(o.p99ok))
 
 	sb.WriteString("\n## SLO Validation (Data Plane /metrics, this run only)\n\n")
 	sb.WriteString("P99 is interpolated within a histogram bucket (as PromQL `histogram_quantile` does); the bucket column is the range the true value lies in.\n\n")
@@ -622,6 +740,13 @@ func main() {
 	}
 
 	target := *flagTarget + *flagRoute
+	if *flagUpstreamWait > 0 {
+		sep := "?"
+		if strings.Contains(target, "?") {
+			sep = "&"
+		}
+		target += sep + "wait=" + flagUpstreamWait.String()
+	}
 	fmt.Printf("→ Target      : %s %s\n", *flagMethod, target)
 	fmt.Printf("→ Metrics URL : %s\n", *flagMetricsURL)
 	fmt.Printf("→ QPS         : %d for %s with %d workers\n", *flagQPS, *flagDuration, *flagConcurrency)
@@ -649,10 +774,22 @@ func main() {
 		}
 	}
 
-	rec := &latencyRecorder{}
+	shedBefore, shedErr := scrapeValue(*flagMetricsURL, "metergate_overload_shed_total")
+	stopSampling := make(chan struct{})
+	limits := sampleLimit(stopSampling)
+
+	rec, rec2xx := &latencyRecorder{}, &latencyRecorder{}
 	start := time.Now()
-	stats := runWorkers(target, *flagMethod, apiKey, *flagChaos, *flagDuration, *flagQPS, *flagConcurrency, rec)
+	stats := runWorkers(target, *flagMethod, apiKey, *flagChaos, *flagDuration, *flagQPS, *flagConcurrency, rec, rec2xx)
 	elapsed := time.Since(start)
+
+	close(stopSampling)
+	ov := overloadResult{upstreamWait: *flagUpstreamWait, limits: <-limits, shedErr: shedErr,
+		goodput: float64(stats.ok2xx()) / elapsed.Seconds(), p99ok: rec2xx.percentile(99)}
+	if shedErr == nil {
+		shedAfter, err := scrapeValue(*flagMetricsURL, "metergate_overload_shed_total")
+		ov.shedDelta, ov.shedErr = shedAfter-shedBefore, err
+	}
 
 	slos := make([]sloResult, len(specs))
 	for i, sp := range specs {
@@ -668,6 +805,7 @@ func main() {
 		localP99:    rec.percentile(99),
 		slos:        slos,
 		chaos:       *flagChaos,
+		overload:    ov,
 	}
 	r.print()
 

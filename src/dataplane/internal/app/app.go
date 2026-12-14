@@ -20,6 +20,7 @@ import (
 	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/cache"
 	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/config"
 	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/engine"
+	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/overload"
 	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/policy"
 	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/shield"
 	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/telemetry"
@@ -38,6 +39,9 @@ const (
 	defaultShield401s     = 20
 	defaultShieldWindow   = 10 * time.Second
 	defaultShieldBlockFor = time.Minute
+
+	defaultOverloadMin       = 8
+	defaultOverloadTolerance = 2.0
 )
 
 // App is a configured Data Plane, ready to Run.
@@ -48,7 +52,8 @@ type App struct {
 	limiter   *policy.RateLimiter
 	policy    *policy.CoreEngine
 	engine    engine.Engine
-	shield    *shield.Shield // nil unless SHIELD_IFACE is set
+	overload  *overload.Limiter // nil unless OVERLOAD_MAX_INFLIGHT is set
+	shield    *shield.Shield    // nil unless SHIELD_IFACE is set
 	detector  *shield.Detector
 	metricsLn net.Listener
 	ready     chan struct{}
@@ -57,7 +62,8 @@ type App struct {
 // New reads the environment and config exactly as production does, connects to Redis and
 // binds both ports. Port 0 picks a free port. IO_ENGINE picks the event loop (default auto)
 // and IO_PIN_CPUS=true pins each loop thread to one CPU (Linux). SHIELD_IFACE attaches the XDP
-// shield to that interface (Linux); startup fails if it can't.
+// shield to that interface (Linux); startup fails if it can't. OVERLOAD_MAX_INFLIGHT turns on
+// adaptive load shedding.
 func New() (*App, error) {
 	configPath := os.Getenv("METERGATE_CONFIG_PATH")
 	if configPath == "" {
@@ -83,6 +89,10 @@ func New() (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	shedder, err := overloadSettings()
+	if err != nil {
+		return nil, err
+	}
 	keyHeader := cfg.Server.ApiKeyHeader
 	if keyHeader == "" {
 		keyHeader = defaultKeyHeader
@@ -102,7 +112,7 @@ func New() (*App, error) {
 		return nil, fmt.Errorf("redis: %w", err)
 	}
 
-	a := &App{cfg: cfg, redis: rc, ready: make(chan struct{})}
+	a := &App{cfg: cfg, redis: rc, overload: shedder, ready: make(chan struct{})}
 	a.l1 = cache.NewL1Cache(cfg.Cache.L1.ApiKeyTtlSeconds)
 	a.limiter = policy.NewRateLimiter(rc)
 	if a.policy, err = policy.NewCoreEngine(cfg, a.l1, a.limiter, rc); err != nil {
@@ -130,6 +140,7 @@ func New() (*App, error) {
 		KeyHeader:       keyHeader,
 		PinCPUs:         pin,
 		Grace:           drainTimeout,
+		Overload:        a.overload,
 		Unauthorized:    report,
 	})
 	if err != nil {
@@ -150,6 +161,33 @@ func New() (*App, error) {
 		slog.Info("XDP shield attached", "iface", iface, "port", ap.Port(), "after", threshold, "window", window.String(), "blockFor", blockFor.String())
 	}
 	return a, nil
+}
+
+// overloadSettings reads OVERLOAD_*. Shedding is off unless OVERLOAD_MAX_INFLIGHT is set; the
+// limit starts there and moves between OVERLOAD_MIN_INFLIGHT and it.
+func overloadSettings() (*overload.Limiter, error) {
+	v := os.Getenv("OVERLOAD_MAX_INFLIGHT")
+	if v == "" {
+		return nil, nil
+	}
+	cfg := overload.Config{Tolerance: defaultOverloadTolerance}
+	var err error
+	if cfg.Max, err = strconv.Atoi(v); err != nil || cfg.Max < 1 {
+		return nil, fmt.Errorf("OVERLOAD_MAX_INFLIGHT must be a positive integer, got %q", v)
+	}
+	cfg.Min = min(defaultOverloadMin, cfg.Max)
+	if v := os.Getenv("OVERLOAD_MIN_INFLIGHT"); v != "" {
+		if cfg.Min, err = strconv.Atoi(v); err != nil || cfg.Min < 1 || cfg.Min > cfg.Max {
+			return nil, fmt.Errorf("OVERLOAD_MIN_INFLIGHT must be between 1 and OVERLOAD_MAX_INFLIGHT (%d), got %q", cfg.Max, v)
+		}
+	}
+	if v := os.Getenv("OVERLOAD_LATENCY_TOLERANCE"); v != "" {
+		if cfg.Tolerance, err = strconv.ParseFloat(v, 64); err != nil || !(cfg.Tolerance > 1) {
+			return nil, fmt.Errorf("OVERLOAD_LATENCY_TOLERANCE must be a number above 1, got %q", v)
+		}
+	}
+	slog.Info("Overload shedding on", "max", cfg.Max, "min", cfg.Min, "tolerance", cfg.Tolerance)
+	return overload.New(cfg), nil
 }
 
 func shieldSettings() (threshold int, window, blockFor time.Duration, err error) {
@@ -216,19 +254,23 @@ func (a *App) Run(ctx context.Context) error {
 	defer a.redis.Close()
 
 	telemetry.SetDataplaneInfo(a.engine.Name())
+	telemetry.TrackOverload(a.overload)
 	slog.Info("I/O engine selected", "engine", a.engine.Name(), "loops", a.engine.Loops(), "gomaxprocs", runtime.GOMAXPROCS(0))
 
 	// The aggregator outlives the traffic loops so the last counts are flushed after the drain.
 	aggCtx, stopAgg := context.WithCancel(context.Background())
 	aggDone := a.limiter.StartBackgroundAggregator(aggCtx)
-	sweepCtx, stopSweep := context.WithCancel(context.Background())
-	a.l1.StartSweeper(sweepCtx)
-	defer stopSweep()
+	bgCtx, stopBg := context.WithCancel(context.Background())
+	a.l1.StartSweeper(bgCtx)
+	defer stopBg()
+	if a.overload != nil {
+		go a.overload.Run(bgCtx)
+	}
 	if a.shield != nil {
 		detectorDone := make(chan struct{})
-		go func() { a.detector.Run(sweepCtx); close(detectorDone) }()
+		go func() { a.detector.Run(bgCtx); close(detectorDone) }()
 		defer func() {
-			stopSweep()
+			stopBg()
 			<-detectorDone
 			if err := a.shield.Close(); err != nil {
 				slog.Error("XDP shield detach failed", "error", err)

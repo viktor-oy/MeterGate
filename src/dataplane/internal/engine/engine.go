@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/overload"
 	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/policy"
 )
 
@@ -26,6 +27,7 @@ type Config struct {
 	Loops           int  // 0 means GOMAXPROCS
 	PinCPUs         bool // one CPU per loop thread (Linux)
 	Grace           time.Duration
+	Overload        *overload.Limiter // sheds with 503 before the policy; nil: never
 	// Unauthorized gets the client IP of every 401. It runs on a loop thread, so it must not block.
 	Unauthorized func(netip.Addr)
 }

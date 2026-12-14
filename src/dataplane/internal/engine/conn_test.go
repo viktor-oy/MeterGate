@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/overload"
 	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/policy"
 )
 
@@ -271,6 +272,88 @@ func TestSession_OffLoop401IsReported(t *testing.T) {
 	if fx := h.s.policyResolved(policy.PolicyDecision{Reason: policy.ReasonInvalidKey}, h.now); fx != fxUnauthorized {
 		t.Fatalf("off-loop 401 gave fx %b, want fxUnauthorized", fx)
 	}
+}
+
+func TestSession_OverloadSlots(t *testing.T) {
+	limited := func(t *testing.T, lim *overload.Limiter) *harness {
+		h := newHarness(t)
+		h.s.cfg.gate.limiter = lim
+		return h
+	}
+	t.Run("past the limit is a 503 that never reaches the policy", func(t *testing.T) {
+		lim := overload.New(overload.Config{Max: 1, Min: 1, Tolerance: 2})
+		busy, shed := limited(t, lim), limited(t, lim)
+		busy.clientSends(getReq)
+		shed.clientSends(getReq)
+		shed.flush()
+		got := shed.clientGot()
+		if !strings.HasPrefix(got, "HTTP/1.1 503 ") || !strings.Contains(got, "Retry-After: 1\r\n") || shed.pol.tries != 0 {
+			t.Fatalf("got %q after %d policy calls", got, shed.pol.tries)
+		}
+		if shed.s.st != stHead || shed.fx != 0 {
+			t.Fatalf("a shed request should keep the connection (state %d, fx %b)", shed.s.st, shed.fx)
+		}
+		busy.connect(false)
+		busy.flush()
+		busy.upstreamSends(okResp)
+		if lim.Inflight() != 0 {
+			t.Fatalf("inflight %d after the response", lim.Inflight())
+		}
+	})
+	t.Run("a policy denial gives the slot back", func(t *testing.T) {
+		lim := overload.New(overload.Config{Max: 1, Min: 1, Tolerance: 2})
+		h := limited(t, lim)
+		h.pol.decision = policy.PolicyDecision{Reason: policy.ReasonInvalidKey}
+		h.clientSends(getReq)
+		if lim.Inflight() != 0 {
+			t.Fatalf("inflight %d after a 401", lim.Inflight())
+		}
+	})
+	t.Run("closing mid-request gives the slot back once", func(t *testing.T) {
+		lim := overload.New(overload.Config{Max: 1, Min: 1, Tolerance: 2})
+		h := limited(t, lim)
+		h.clientSends(getReq)
+		h.connect(false)
+		h.s.abandon()
+		h.s.abandon()
+		if lim.Inflight() != 0 {
+			t.Fatalf("inflight %d after abandon", lim.Inflight())
+		}
+	})
+	t.Run("an upstream timeout counts as a failure", func(t *testing.T) {
+		lim := overload.New(overload.Config{Max: 4, Min: 1, Tolerance: 2})
+		h := limited(t, lim)
+		h.clientSends(getReq)
+		h.connect(false)
+		h.flush()
+		h.advance(3 * time.Second)
+		h.fx |= h.s.tick(h.now)
+		h.flush()
+		if got := h.clientGot(); !strings.HasPrefix(got, "HTTP/1.1 504 ") {
+			t.Fatalf("got %q", got)
+		}
+		lim.Tick()
+		if lim.Limit() != 1 || lim.Inflight() != 0 {
+			t.Fatalf("limit %d inflight %d, want a backoff to 1 and the slot back", lim.Limit(), lim.Inflight())
+		}
+	})
+	t.Run("time to the response head is sampled", func(t *testing.T) {
+		lim := overload.New(overload.Config{Max: 4, Min: 2, Tolerance: 2})
+		h := limited(t, lim)
+		for i := 0; i < 8; i++ {
+			h.clientSends(getReq)
+			h.connect(i > 0)
+			h.flush()
+			h.advance(50 * time.Millisecond)
+			h.upstreamSends(okResp)
+			h.clientGot()
+			h.take(fxRelease)
+		}
+		lim.Tick() // 50ms against the 5ms minimum baseline: congested
+		if lim.Limit() != 2 {
+			t.Fatalf("limit %d, want the floor after slow responses", lim.Limit())
+		}
+	})
 }
 
 func TestSession_StreamsRequestBodies(t *testing.T) {

@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/overload"
 	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/policy"
 )
 
@@ -375,6 +376,34 @@ func TestEngine_Reports401ClientIPs(t *testing.T) {
 		lo := netip.MustParseAddr("127.0.0.1")
 		if len(got) != 2 || got[0] != lo || got[1] != lo {
 			t.Fatalf("reported %v, want 127.0.0.1 twice", got)
+		}
+	})
+}
+
+func TestEngine_ShedsPastTheOverloadLimit(t *testing.T) {
+	eachEngine(t, func(t *testing.T, name string) {
+		up := newFakeUpstream(t)
+		up.slow = 300 * time.Millisecond
+		lim := overload.New(overload.Config{Max: 1, Min: 1, Tolerance: 2})
+		r := startEngine(t, name, up.addr(), func(c *Config) { c.Overload = lim })
+		busy := dialClient(t, r.addr)
+		io.WriteString(busy.c, "GET /slow HTTP/1.1\r\nHost: gw\r\nx-api-key: k1\r\n\r\n")
+		eventually(t, "the /slow request to reach the upstream", func() bool { return up.inSlow.Load() == 1 })
+		resp, _ := dialClient(t, r.addr).get("/", "")
+		if resp.StatusCode != 503 || resp.Header.Get("Retry-After") != "1" {
+			t.Fatalf("status %d Retry-After %q, want 503 and 1", resp.StatusCode, resp.Header.Get("Retry-After"))
+		}
+		if resp, _ := busy.read(); resp.StatusCode != 200 {
+			t.Fatalf("held request: status %d", resp.StatusCode)
+		}
+		// A client that leaves mid-request gives its slot back too.
+		gone := dialClient(t, r.addr)
+		io.WriteString(gone.c, "GET /slow HTTP/1.1\r\nHost: gw\r\nx-api-key: k1\r\n\r\n")
+		eventually(t, "the /slow request to reach the upstream", func() bool { return up.inSlow.Load() == 1 })
+		gone.c.Close()
+		eventually(t, "every overload slot to be released", func() bool { return lim.Inflight() == 0 })
+		if lim.Shed() != 1 {
+			t.Fatalf("shed %d, want 1", lim.Shed())
 		}
 	})
 }

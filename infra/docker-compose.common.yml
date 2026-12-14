@@ -49,6 +49,7 @@ services:
     environment:
       - METERGATE_PORT=8080
       - SHIELD_IFACE=eth0
+      - OVERLOAD_MAX_INFLIGHT=${OVERLOAD_MAX_INFLIGHT:-256}
       - REDIS_HOST=redis:6379
       - METERGATE_CONFIG_PATH=/app/config/metergate.yml
       - IO_ENGINE=${IO_ENGINE:-auto}

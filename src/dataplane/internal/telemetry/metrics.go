@@ -4,6 +4,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/overload"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -86,3 +87,34 @@ var RateLimitAggregationAge = promauto.NewGaugeFunc(prometheus.GaugeOpts{
 
 // MarkRateLimitAggregated records a successful aggregation round.
 func MarkRateLimitAggregated(t time.Time) { lastRateLimitAggregation.Store(t.UnixNano()) }
+
+var overloadLimiter atomic.Pointer[overload.Limiter]
+
+// TrackOverload points the overload metrics at l; nil (shedding off) reports zeros.
+func TrackOverload(l *overload.Limiter) { overloadLimiter.Store(l) }
+
+func fromLimiter(f func(*overload.Limiter) float64) func() float64 {
+	return func() float64 {
+		if l := overloadLimiter.Load(); l != nil {
+			return f(l)
+		}
+		return 0
+	}
+}
+
+var (
+	_ = promauto.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "metergate_overload_inflight",
+		Help: "Requests holding an overload limiter slot",
+	}, fromLimiter(func(l *overload.Limiter) float64 { return float64(l.Inflight()) }))
+
+	_ = promauto.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "metergate_overload_concurrency_limit",
+		Help: "Adaptive concurrency limit; 0 when shedding is off",
+	}, fromLimiter(func(l *overload.Limiter) float64 { return float64(l.Limit()) }))
+
+	_ = promauto.NewCounterFunc(prometheus.CounterOpts{
+		Name: "metergate_overload_shed_total",
+		Help: "Requests answered 503 by the overload limiter",
+	}, fromLimiter(func(l *overload.Limiter) float64 { return float64(l.Shed()) }))
+)

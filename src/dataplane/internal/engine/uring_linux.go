@@ -648,6 +648,7 @@ func (l *uloop) closeConn(c *uconn) {
 	if c.closed {
 		return
 	}
+	c.s.abandon()
 	l.detach(c)
 	l.kill(c.cfd, true) // the multishot recv is usually armed
 	c.cfd = -1

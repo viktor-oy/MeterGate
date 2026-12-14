@@ -29,7 +29,7 @@ type base struct {
 
 func newBase(cfg Config) *base {
 	b := &base{
-		cfg:    sessionConfig{gate: &gate{policy: cfg.Policy, keyHeader: cfg.KeyHeader}, timeouts: sessionTimeouts(cfg)},
+		cfg:    sessionConfig{gate: &gate{limiter: cfg.Overload, policy: cfg.Policy, keyHeader: cfg.KeyHeader}, timeouts: sessionTimeouts(cfg)},
 		grace:  cfg.Grace,
 		epoch:  time.Now(),
 		pin:    cfg.PinCPUs,

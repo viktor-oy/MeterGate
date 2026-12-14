@@ -489,7 +489,7 @@ func TestIntegration_AllocationsPerRequest(t *testing.T) {
 		t.Skip("sync.Pool drops items under -race")
 	}
 	forEachEngine(t, func(t *testing.T, eng string) {
-		in := start(t, 2500, map[string]string{"IO_ENGINE": eng})
+		in := start(t, 2500, map[string]string{"IO_ENGINE": eng, "OVERLOAD_MAX_INFLIGHT": "256"}) // as deployed
 		bench := seedKey(t, "bench")
 		mallocs := func() uint64 {
 			var m runtime.MemStats
@@ -638,6 +638,83 @@ func redisOutage(t *testing.T, eng string) {
 	}
 }
 
+// metric reads one unlabelled sample from the diagnostics port.
+func metric(t *testing.T, in *instance, name string) float64 {
+	t.Helper()
+	_, body := do(t, "GET", in.diag+"/metrics", "", nil)
+	for _, line := range strings.Split(body, "\n") {
+		if v, ok := strings.CutPrefix(line, name+" "); ok {
+			f, err := strconv.ParseFloat(v, 64)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			return f
+		}
+	}
+	t.Fatalf("%s not exported", name)
+	return 0
+}
+
+// With shedding on, a slow upstream and more clients than the limit get fast 503s, and the AIMD
+// limit falls because latency rose far above the fast-upstream baseline.
+func TestIntegration_OverloadShedsWhenUpstreamSlows(t *testing.T) {
+	forEachEngine(t, func(t *testing.T, eng string) {
+		in := start(t, 2500, map[string]string{"IO_ENGINE": eng, "OVERLOAD_MAX_INFLIGHT": "16", "OVERLOAD_MIN_INFLIGHT": "2"})
+		bench := seedKey(t, "bench")
+		for i := 0; i < 24; i++ { // fast requests set the baseline
+			if resp, _ := do(t, "GET", in.base+"/", bench, nil); resp.StatusCode != 200 {
+				t.Fatalf("warm-up: status %d", resp.StatusCode)
+			}
+		}
+		if limit := metric(t, in, "metergate_overload_concurrency_limit"); limit != 16 {
+			t.Fatalf("limit %v before the slowdown, want 16", limit)
+		}
+
+		var ok, shed, other atomic.Int64
+		var wg sync.WaitGroup
+		for c := 0; c < 32; c++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := 0; i < 6; i++ {
+					req, _ := http.NewRequest("GET", in.base+"/?wait=300ms", nil)
+					req.Header.Set("x-api-key", bench)
+					resp, err := http.DefaultClient.Do(req)
+					if err != nil {
+						other.Add(1)
+						continue
+					}
+					io.Copy(io.Discard, resp.Body)
+					resp.Body.Close()
+					switch {
+					case resp.StatusCode == 200:
+						ok.Add(1)
+					case resp.StatusCode == 503 && resp.Header.Get("Retry-After") == "1":
+						shed.Add(1)
+					default:
+						other.Add(1)
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		limit := metric(t, in, "metergate_overload_concurrency_limit")
+		t.Logf("%s: %d ok, %d shed, limit 16 → %v", eng, ok.Load(), shed.Load(), limit)
+		if ok.Load() == 0 || shed.Load() == 0 || other.Load() != 0 {
+			t.Fatalf("%d ok, %d shed, %d other: want both 200s and 503s only", ok.Load(), shed.Load(), other.Load())
+		}
+		if limit >= 16 {
+			t.Fatalf("limit %v did not drop while the upstream was slow", limit)
+		}
+		if got := metric(t, in, "metergate_overload_shed_total"); got != float64(shed.Load()) {
+			t.Fatalf("shed_total %v, clients saw %d 503s", got, shed.Load())
+		}
+		if got := metric(t, in, "metergate_overload_inflight"); got != 0 {
+			t.Fatalf("inflight %v after every response", got)
+		}
+	})
+}
+
 // After enough 401s the XDP shield drops the client's packets to the proxy port in the kernel,
 // while other ports (diagnostics here) still answer it.
 func TestIntegration_XDPShieldBlocksRepeated401s(t *testing.T) {
@@ -696,6 +773,7 @@ func TestIntegration_BadSettingsAreRejected(t *testing.T) {
 		{"SHIELD_401_THRESHOLD", "0", "SHIELD_401_THRESHOLD"},
 		{"SHIELD_401_WINDOW", "soon", "SHIELD_401_WINDOW"},
 		{"SHIELD_BLOCK_FOR", "-1s", "SHIELD_BLOCK_FOR"},
+		{"OVERLOAD_MAX_INFLIGHT", "lots", "OVERLOAD_MAX_INFLIGHT"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.env+"="+tc.value, func(t *testing.T) {

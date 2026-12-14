@@ -50,9 +50,11 @@ CP_PID=$!
 
 # IO_ENGINE: auto (default) tries io_uring then epoll on Linux; macOS has kqueue only.
 IO_ENGINE="${IO_ENGINE:-auto}"
+# OVERLOAD_MAX_INFLIGHT turns on adaptive load shedding (503 before the policy); empty turns it off.
+OVERLOAD_MAX_INFLIGHT="${OVERLOAD_MAX_INFLIGHT-256}"
 echo "Starting Data Plane (IO_ENGINE=$IO_ENGINE)..."
 # We pass environment variables so data plane runs on its dedicated port
-cd src/dataplane && IO_ENGINE=$IO_ENGINE METERGATE_PORT=$DP_PORT METERGATE_CONFIG_PATH="../../infra/metergate.yml" METERGATE_UPSTREAM_URL="http://localhost:8000" REDIS_HOST="localhost:6379" METERGATE_KEY_HASH_SECRET="local-demo-secret-change-me" mise x -- go run cmd/dataplane/main.go &
+cd src/dataplane && IO_ENGINE=$IO_ENGINE OVERLOAD_MAX_INFLIGHT=$OVERLOAD_MAX_INFLIGHT METERGATE_PORT=$DP_PORT METERGATE_CONFIG_PATH="../../infra/metergate.yml" METERGATE_UPSTREAM_URL="http://localhost:8000" REDIS_HOST="localhost:6379" METERGATE_KEY_HASH_SECRET="local-demo-secret-change-me" mise x -- go run cmd/dataplane/main.go &
 DP_PID=$!
 
 echo ""

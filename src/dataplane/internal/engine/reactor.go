@@ -453,6 +453,7 @@ func (l *loop) dropIdle(fd int) {
 }
 
 func (l *loop) closeConn(c *conn) {
+	c.s.abandon()
 	if c.ufd >= 0 {
 		l.closeFd(c.ufd)
 		c.ufd = -1

@@ -141,11 +141,13 @@ test-telemetry:
 #   make load-test                              # M3-safe defaults: 3000 QPS for 30s, 50 workers
 #   make load-test QPS=5000 DURATION=60s        # Custom run
 #   make load-test CHAOS=true                   # Every request sends X-MeterGate-Chaos-Disable-Zero-Alloc: true; breach does not fail exit code
+#   make load-test UPSTREAM_WAIT=200ms          # Overload scenario: whoami answers after 200ms; the report shows what was shed
 LOAD_TEST_QPS         ?= $(or $(QPS),3000)
 LOAD_TEST_DURATION    ?= $(or $(DURATION),30s)
 LOAD_TEST_CONCURRENCY ?= $(or $(CONCURRENCY),50)
 LOAD_TEST_API_KEY     ?= $(shell node -e "try{console.log(require('./seed.json').bench.apiKey.plaintext)}catch(e){}" 2>/dev/null)
 LOAD_TEST_CHAOS       ?= $(or $(CHAOS),false)
+LOAD_TEST_UPSTREAM_WAIT ?= $(UPSTREAM_WAIT)
 
 load-test:
 	@echo "Running MeterGate load test (QPS=$(LOAD_TEST_QPS), duration=$(LOAD_TEST_DURATION), concurrency=$(LOAD_TEST_CONCURRENCY), chaos=$(LOAD_TEST_CHAOS))..."
@@ -154,4 +156,5 @@ load-test:
 		--duration=$(LOAD_TEST_DURATION) \
 		--concurrency=$(LOAD_TEST_CONCURRENCY) \
 		--chaos=$(LOAD_TEST_CHAOS) \
+		$(if $(LOAD_TEST_UPSTREAM_WAIT),--upstream-wait=$(LOAD_TEST_UPSTREAM_WAIT),) \
 		$(if $(LOAD_TEST_API_KEY),--api-key=$(LOAD_TEST_API_KEY),)
