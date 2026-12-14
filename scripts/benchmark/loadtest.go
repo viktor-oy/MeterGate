@@ -279,6 +279,7 @@ type limitRange struct {
 	min, max float64
 	samples  int
 	err      error
+	skipped  bool
 }
 
 // sampleLimit scrapes the overload concurrency limit every 250ms until stop is closed.
@@ -307,6 +308,8 @@ func sampleLimit(stop <-chan struct{}) <-chan limitRange {
 
 func (r limitRange) String() string {
 	switch {
+	case r.skipped:
+		return "sampled with --upstream-wait only"
 	case r.samples == 0:
 		return fmt.Sprintf("not scraped (%v)", r.err)
 	case r.max == 0:
@@ -775,8 +778,13 @@ func main() {
 	}
 
 	shedBefore, shedErr := scrapeValue(*flagMetricsURL, "metergate_overload_shed_total")
+	// Each scrape allocates ~2k objects in the Data Plane, so normal runs don't sample: they'd
+	// skew the allocations-per-request panel.
 	stopSampling := make(chan struct{})
-	limits := sampleLimit(stopSampling)
+	var limits <-chan limitRange
+	if *flagUpstreamWait > 0 {
+		limits = sampleLimit(stopSampling)
+	}
 
 	rec, rec2xx := &latencyRecorder{}, &latencyRecorder{}
 	start := time.Now()
@@ -784,8 +792,11 @@ func main() {
 	elapsed := time.Since(start)
 
 	close(stopSampling)
-	ov := overloadResult{upstreamWait: *flagUpstreamWait, limits: <-limits, shedErr: shedErr,
+	ov := overloadResult{upstreamWait: *flagUpstreamWait, limits: limitRange{skipped: true}, shedErr: shedErr,
 		goodput: float64(stats.ok2xx()) / elapsed.Seconds(), p99ok: rec2xx.percentile(99)}
+	if limits != nil {
+		ov.limits = <-limits
+	}
 	if shedErr == nil {
 		shedAfter, err := scrapeValue(*flagMetricsURL, "metergate_overload_shed_total")
 		ov.shedDelta, ov.shedErr = shedAfter-shedBefore, err

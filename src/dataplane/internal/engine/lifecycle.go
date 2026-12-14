@@ -35,6 +35,7 @@ func newBase(cfg Config) *base {
 		pin:    cfg.PinCPUs,
 		denied: cfg.Unauthorized,
 	}
+	b.cfg.clock = b.clock
 	b.baseCtx, b.cancel = context.WithCancel(context.Background())
 	if b.pin {
 		var err error

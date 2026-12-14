@@ -1,45 +1,24 @@
 {
-  "title": "MeterGate Production-Grade Observability",
+  "title": "MeterGate Data Plane",
   "uid": "metergate-main",
   "timezone": "browser",
   "refresh": "5s",
   "schemaVersion": 36,
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
   "templating": {
     "list": [
       {
         "name": "instance",
         "type": "query",
         "datasource": "Prometheus",
-        "query": "label_values(instance)",
+        "query": "label_values(metergate_dataplane_info, instance)",
         "includeAll": true,
         "multi": true,
         "allValue": ".*",
-        "current": {
-          "text": "All",
-          "value": "$__all"
-        }
-      },
-      {
-        "name": "route_id",
-        "type": "query",
-        "datasource": "Prometheus",
-        "query": "label_values(metergate_policy_decisions_total, route_id)",
-        "includeAll": true,
-        "multi": true,
-        "allValue": ".*",
-        "current": {
-          "text": "All",
-          "value": "$__all"
-        }
-      },
-      {
-        "name": "plan",
-        "type": "query",
-        "datasource": "Prometheus",
-        "query": "label_values(metergate_policy_decisions_total, plan)",
-        "includeAll": true,
-        "multi": true,
-        "allValue": ".*",
+        "refresh": 2,
         "current": {
           "text": "All",
           "value": "$__all"
@@ -49,10 +28,13 @@
   },
   "panels": [
     {
+      "id": 1,
       "type": "timeseries",
-      "title": "GC & Allocation Pressure vs. Policy Latency (P99)",
+      "title": "Gateway latency vs Go runtime (p99)",
+      "description": "Latency MeterGate itself adds (request head → first upstream write, plus response head → first client write; upstream time excluded) against the Go runtime's own p99s: stop-the-world pauses (GC and other) and how long a runnable goroutine waits for a CPU. A gateway line well below the runtime lines means the runtime, not our code, sets the tail. Send the chaos header to see allocations push them together. Runtime histograms come in coarse ×11 buckets.",
+      "datasource": "Prometheus",
       "gridPos": {
-        "h": 8,
+        "h": 9,
         "w": 12,
         "x": 0,
         "y": 0
@@ -62,295 +44,277 @@
           "unit": "s",
           "custom": {
             "axisPlacement": "left",
-            "axisLabel": "P99 latency"
+            "axisLabel": "p99 (log)",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "scaleDistribution": {
+              "type": "log",
+              "log": 10
+            }
           }
         },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "P99 Policy Eval Latency"
-            },
-            "properties": [
-              {
-                "id": "thresholds",
-                "value": {
-                  "mode": "absolute",
-                  "steps": [
-                    {
-                      "color": "green",
-                      "value": null
-                    },
-                    {
-                      "color": "red",
-                      "value": 0.005
-                    }
-                  ]
-                }
-              },
-              {
-                "id": "custom.thresholdsStyle",
-                "value": {
-                  "mode": "dashed"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "GC Pause Time (% of wall clock)"
-            },
-            "properties": [
-              {
-                "id": "unit",
-                "value": "percentunit"
-              },
-              {
-                "id": "custom.axisPlacement",
-                "value": "right"
-              },
-              {
-                "id": "custom.axisLabel",
-                "value": "GC pause"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Heap Allocation Rate"
-            },
-            "properties": [
-              {
-                "id": "unit",
-                "value": "Bps"
-              },
-              {
-                "id": "custom.axisPlacement",
-                "value": "right"
-              },
-              {
-                "id": "custom.axisLabel",
-                "value": "Allocation rate"
-              }
-            ]
-          }
-        ]
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.99, sum(rate(metergate_policy_eval_duration_seconds_bucket{instance=~\"$instance\", route_id=~\"$route_id\", plan=~\"$plan\"}[1m])) by (le))",
-          "legendFormat": "P99 Policy Eval Latency"
+          "refId": "A",
+          "datasource": "Prometheus",
+          "expr": "histogram_quantile(0.99, sum by (instance, le) (rate(metergate_gateway_overhead_seconds_bucket{instance=~\"$instance\"}[$__rate_interval]))) * on (instance) group_left (io_engine) metergate_dataplane_info",
+          "legendFormat": "gateway overhead {{instance}} ({{io_engine}})"
         },
         {
-          "expr": "rate(go_gc_duration_seconds_sum{instance=~\"$instance\"}[1m])",
-          "legendFormat": "GC Pause Time (% of wall clock)"
+          "refId": "B",
+          "datasource": "Prometheus",
+          "expr": "histogram_quantile(0.99, sum by (instance, le) (rate(go_sched_pauses_total_gc_seconds_bucket{instance=~\"$instance\"}[$__rate_interval])) + sum by (instance, le) (rate(go_sched_pauses_total_other_seconds_bucket{instance=~\"$instance\"}[$__rate_interval]))) * on (instance) group_left (io_engine) metergate_dataplane_info",
+          "legendFormat": "stop-the-world pause {{instance}} ({{io_engine}})"
         },
         {
-          "expr": "rate(go_memstats_alloc_bytes_total{instance=~\"$instance\"}[1m])",
-          "legendFormat": "Heap Allocation Rate"
+          "refId": "C",
+          "datasource": "Prometheus",
+          "expr": "histogram_quantile(0.99, sum by (instance, le) (rate(go_sched_latencies_seconds_bucket{instance=~\"$instance\"}[$__rate_interval]))) * on (instance) group_left (io_engine) metergate_dataplane_info",
+          "legendFormat": "scheduler latency {{instance}} ({{io_engine}})"
+        },
+        {
+          "refId": "D",
+          "datasource": "Prometheus",
+          "expr": "histogram_quantile(0.99, sum by (instance, le) (rate(go_sched_pauses_total_gc_seconds_bucket{instance=~\"$instance\"}[$__rate_interval])) + sum by (instance, le) (rate(go_sched_pauses_total_other_seconds_bucket{instance=~\"$instance\"}[$__rate_interval])) + sum by (instance, le) (rate(go_sched_latencies_seconds_bucket{instance=~\"$instance\"}[$__rate_interval]))) * on (instance) group_left (io_engine) metergate_dataplane_info",
+          "legendFormat": "pause + scheduler {{instance}} ({{io_engine}})"
         }
       ]
     },
     {
+      "id": 2,
       "type": "timeseries",
-      "title": "Policy Eval vs. Upstream Latency (P99)",
+      "title": "Allocations per request",
+      "description": "Heap allocations per request across the whole process; ≈0 means the hot path does not allocate. Background work is in the numerator too: the rate-limit aggregator (~500/s) and every /metrics scrape (~2k each), so read this under load.",
+      "datasource": "Prometheus",
       "gridPos": {
-        "h": 8,
+        "h": 9,
         "w": 12,
         "x": 12,
         "y": 0
       },
-      "targets": [
-        {
-          "expr": "histogram_quantile(0.99, sum(rate(metergate_policy_eval_duration_seconds_bucket{instance=~\"$instance\", route_id=~\"$route_id\", plan=~\"$plan\"}[1m])) by (le))",
-          "legendFormat": "P99 Policy Latency"
-        },
-        {
-          "expr": "histogram_quantile(0.99, sum(rate(metergate_proxy_upstream_duration_seconds_bucket{instance=~\"$instance\", route_id=~\"$route_id\", plan=~\"$plan\"}[1m])) by (le))",
-          "legendFormat": "P99 Upstream API Latency"
-        }
-      ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s",
+          "unit": "short",
           "custom": {
-            "scaleDistribution": {
-              "type": "log",
-              "log": 10
-            },
-            "axisLabel": "P99 latency (log)"
+            "axisPlacement": "left",
+            "axisLabel": "allocs / request",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never"
           }
         },
         "overrides": [
           {
             "matcher": {
-              "id": "byName",
-              "options": "P99 Policy Latency"
+              "id": "byRegexp",
+              "options": "/^req\\/s/"
             },
             "properties": [
               {
-                "id": "thresholds",
-                "value": {
-                  "mode": "absolute",
-                  "steps": [
-                    {
-                      "color": "green",
-                      "value": null
-                    },
-                    {
-                      "color": "red",
-                      "value": 0.005
-                    }
-                  ]
-                }
+                "id": "unit",
+                "value": "reqps"
               },
               {
-                "id": "custom.thresholdsStyle",
-                "value": {
-                  "mode": "dashed"
-                }
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "requests / s"
               }
             ]
           }
         ]
-      }
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": "Prometheus",
+          "expr": "sum by (instance) (rate(go_memstats_mallocs_total{instance=~\"$instance\"}[$__rate_interval])) / sum by (instance) (rate(metergate_requests_total{instance=~\"$instance\"}[$__rate_interval])) * on (instance) group_left (io_engine) metergate_dataplane_info",
+          "legendFormat": "allocs/request {{instance}} ({{io_engine}})"
+        },
+        {
+          "refId": "B",
+          "datasource": "Prometheus",
+          "expr": "sum by (instance) (rate(metergate_requests_total{instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "req/s {{instance}}"
+        }
+      ]
     },
     {
+      "id": 3,
       "type": "timeseries",
-      "title": "Go Runtime: Heap Allocation",
+      "title": "Overload control",
+      "description": "Requests holding an overload slot and the adaptive (AIMD) concurrency limit, with requests shed as 503 before the policy. The limit drops when upstream latency rises well above its baseline or requests fail, and climbs by one while saturated and healthy. 0 when OVERLOAD_MAX_INFLIGHT is unset.",
+      "datasource": "Prometheus",
       "gridPos": {
-        "h": 8,
+        "h": 9,
         "w": 12,
         "x": 0,
-        "y": 8
+        "y": 9
       },
-      "targets": [
-        {
-          "expr": "go_memstats_heap_alloc_bytes{instance=~\"$instance\"}",
-          "legendFormat": "Heap Allocated"
-        }
-      ],
       "fieldConfig": {
         "defaults": {
-          "unit": "bytes",
+          "unit": "short",
           "custom": {
-            "axisLabel": "Heap in use"
-          }
-        },
-        "overrides": []
-      }
-    },
-    {
-      "type": "timeseries",
-      "title": "Redis L2 Latency (P99)",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 8
-      },
-      "targets": [
-        {
-          "expr": "histogram_quantile(0.99, sum(rate(metergate_redis_operation_duration_seconds_bucket{instance=~\"$instance\"}[1m])) by (le, operation))",
-          "legendFormat": "P99 Redis {{operation}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "custom": {
-            "scaleDistribution": {
-              "type": "log",
-              "log": 10
-            },
-            "axisLabel": "P99 latency (log)"
+            "axisPlacement": "left",
+            "axisLabel": "requests in flight",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never"
           }
         },
         "overrides": [
           {
             "matcher": {
-              "id": "byName",
-              "options": "P99 Redis INCR"
+              "id": "byRegexp",
+              "options": "/^shed\\/s/"
             },
             "properties": [
               {
-                "id": "thresholds",
-                "value": {
-                  "mode": "absolute",
-                  "steps": [
-                    {
-                      "color": "green",
-                      "value": null
-                    },
-                    {
-                      "color": "red",
-                      "value": 0.01
-                    }
-                  ]
-                }
+                "id": "unit",
+                "value": "reqps"
               },
               {
-                "id": "custom.thresholdsStyle",
-                "value": {
-                  "mode": "dashed"
-                }
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "shed / s"
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 60
               }
             ]
           }
         ]
-      }
-    },
-    {
-      "type": "timeseries",
-      "title": "Data Plane Throughput (QPS)",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 16
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
       },
       "targets": [
         {
-          "expr": "sum(rate(metergate_policy_decisions_total{instance=~\"$instance\", route_id=~\"$route_id\", plan=~\"$plan\"}[1m])) by (decision, reason)",
-          "legendFormat": "{{decision}} - {{reason}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "reqps",
-          "custom": {
-            "axisLabel": "Decisions / s"
-          }
+          "refId": "A",
+          "datasource": "Prometheus",
+          "expr": "sum by (instance) (metergate_overload_inflight{instance=~\"$instance\"})",
+          "legendFormat": "in flight {{instance}}"
         },
-        "overrides": []
-      }
+        {
+          "refId": "B",
+          "datasource": "Prometheus",
+          "expr": "sum by (instance) (metergate_overload_concurrency_limit{instance=~\"$instance\"})",
+          "legendFormat": "concurrency limit {{instance}}"
+        },
+        {
+          "refId": "C",
+          "datasource": "Prometheus",
+          "expr": "sum by (instance) (rate(metergate_overload_shed_total{instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "shed/s {{instance}}"
+        }
+      ]
     },
     {
+      "id": 4,
       "type": "timeseries",
-      "title": "Cache Operations Rate",
+      "title": "XDP shield",
+      "description": "Packets to the proxy port dropped in the kernel by the XDP blocklist, against 401s answered in user space. A client that keeps failing auth moves from the 401 line to the drop line once blocked. Drops are packets (SYN retries included), not requests.",
+      "datasource": "Prometheus",
       "gridPos": {
-        "h": 8,
+        "h": 9,
         "w": 12,
         "x": 12,
-        "y": 16
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "pps",
+          "custom": {
+            "axisPlacement": "left",
+            "axisLabel": "packets / s",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^401/"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "reqps"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "401 / s"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
       },
       "targets": [
         {
-          "expr": "sum(rate(metergate_cache_operations_total{instance=~\"$instance\"}[1m])) by (cache_level, result)",
-          "legendFormat": "{{cache_level}} {{result}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "custom": {
-            "axisLabel": "Operations / s"
-          }
+          "refId": "A",
+          "datasource": "Prometheus",
+          "expr": "sum by (instance) (rate(metergate_xdp_packets_total{action=\"drop\", instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "XDP drops/s {{instance}}"
         },
-        "overrides": []
-      }
+        {
+          "refId": "B",
+          "datasource": "Prometheus",
+          "expr": "sum by (instance) (rate(metergate_policy_decisions_total{reason=~\"invalid_api_key|missing_api_key_header\", instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "401/s {{instance}}"
+        }
+      ]
     }
   ]
 }

@@ -101,7 +101,7 @@ func (c *L1Cache) FetchTenantWithSingleflight(keyHash APIKeyHash, fetchFn func()
 	// First check cache normally (lock-free on the group, but RWMutex on the shard)
 	// FAST PATH: Zero-allocation cache hit!
 	if data, found := c.GetTenantData(keyHash); found {
-		telemetry.CacheOperations.WithLabelValues("L1", "hit").Inc()
+		telemetry.CacheL1Hit.Inc()
 		return data, nil
 	}
 
@@ -112,11 +112,11 @@ func (c *L1Cache) FetchTenantWithSingleflight(keyHash APIKeyHash, fetchFn func()
 	res, err, _ := c.sfg.Do(sfKey, func() (interface{}, error) {
 		// Double check inside singleflight in case another flight just finished and populated the cache
 		if data, found := c.GetTenantData(keyHash); found {
-			telemetry.CacheOperations.WithLabelValues("L1", "hit").Inc()
+			telemetry.CacheL1Hit.Inc()
 			return data, nil
 		}
 		
-		telemetry.CacheOperations.WithLabelValues("L1", "miss").Inc()
+		telemetry.CacheL1Miss.Inc()
 		// Actually fetch from L2/DB
 		data, fetchErr := fetchFn()
 		if fetchErr != nil {

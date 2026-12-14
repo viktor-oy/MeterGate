@@ -3,12 +3,16 @@ package engine
 import (
 	"bytes"
 	"context"
+	"math"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/overload"
 	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/policy"
+	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/telemetry"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	dto "github.com/prometheus/client_model/go"
 )
 
 // fakePolicy answers every request with decision; l1Hit=false forces the off-loop path.
@@ -56,6 +60,7 @@ func newHarness(t *testing.T) *harness {
 	pol := &fakePolicy{decision: allowed, l1Hit: true}
 	cfg := &sessionConfig{gate: &gate{policy: pol, keyHeader: "x-api-key"}, timeouts: testTimeouts}
 	h := &harness{t: t, s: newSession(cfg), pol: pol, now: time.Unix(1700000000, 0).UnixNano()}
+	cfg.clock = func() int64 { return h.now }
 	h.s.reset(h.now)
 	return h
 }
@@ -353,6 +358,62 @@ func TestSession_OverloadSlots(t *testing.T) {
 		if lim.Limit() != 2 {
 			t.Fatalf("limit %d, want the floor after slow responses", lim.Limit())
 		}
+	})
+}
+
+func overheadSamples(t *testing.T) (uint64, float64) {
+	var m dto.Metric
+	if err := telemetry.GatewayOverhead.Write(&m); err != nil {
+		t.Fatal(err)
+	}
+	return m.GetHistogram().GetSampleCount(), m.GetHistogram().GetSampleSum()
+}
+
+func TestSession_GatewayOverhead(t *testing.T) {
+	expect := func(t *testing.T, before uint64, beforeSum float64, n uint64, d time.Duration) {
+		t.Helper()
+		count, sum := overheadSamples(t)
+		if count-before != n || math.Abs(sum-beforeSum-d.Seconds()) > 1e-9 {
+			t.Fatalf("observed %d samples summing %.9fs, want %d summing %v", count-before, sum-beforeSum, n, d)
+		}
+	}
+	t.Run("proxied: upstream time is left out", func(t *testing.T) {
+		h := newHarness(t)
+		requests := testutil.ToFloat64(telemetry.Requests)
+		n, sum := overheadSamples(t)
+		h.clientSends(getReq)
+		h.connect(false)
+		h.advance(30 * time.Microsecond) // policy, connect, first write
+		h.flush()
+		h.advance(5 * time.Millisecond) // the upstream works
+		buf := h.s.upstreamReadBuf()
+		h.fx |= h.s.upstreamRead(copy(buf, okResp), h.now)
+		h.advance(20 * time.Microsecond) // until the response reaches the client socket
+		h.flush()
+		expect(t, n, sum, 1, 50*time.Microsecond)
+		if got := testutil.ToFloat64(telemetry.Requests) - requests; got != 1 {
+			t.Fatalf("requests_total +%v, want +1", got)
+		}
+	})
+	t.Run("answered by the gateway: head to first write", func(t *testing.T) {
+		h := newHarness(t)
+		h.pol.decision = policy.PolicyDecision{Reason: policy.ReasonInvalidKey}
+		n, sum := overheadSamples(t)
+		h.clientSends(getReq)
+		h.advance(15 * time.Microsecond)
+		h.flush()
+		expect(t, n, sum, 1, 15*time.Microsecond)
+	})
+	t.Run("upstream failures are not overhead", func(t *testing.T) {
+		h := newHarness(t)
+		n, sum := overheadSamples(t)
+		h.clientSends(getReq)
+		h.connect(false)
+		h.flush()
+		h.advance(3 * time.Second)
+		h.fx |= h.s.tick(h.now)
+		h.flush()
+		expect(t, n, sum, 0, 0)
 	})
 }
 

@@ -69,6 +69,7 @@ type CoreEngine struct {
 	rateLimiter *RateLimiter
 	redisClient redis.UniversalClient
 	hashSecret  string
+	metrics     map[metricKey]decisionMetrics // read-only after NewCoreEngine
 }
 
 func NewCoreEngine(cfg *config.MeterGateConfig, l1 *cache.L1Cache, rl *RateLimiter, rc redis.UniversalClient) (*CoreEngine, error) {
@@ -82,6 +83,7 @@ func NewCoreEngine(cfg *config.MeterGateConfig, l1 *cache.L1Cache, rl *RateLimit
 		rateLimiter: rl,
 		redisClient: rc,
 		hashSecret:  secret,
+		metrics:     decisionMetricsFor(cfg),
 	}, nil
 }
 
@@ -114,7 +116,7 @@ func (e *CoreEngine) hashAPIKey(apiKey string) cache.APIKeyHash {
 func (e *CoreEngine) Evaluate(ctx context.Context, evalCtx EvaluationContext) PolicyDecision {
 	start := time.Now()
 	decision := e.evaluateInternal(ctx, evalCtx)
-	observeDecision(start, decision)
+	e.observe(start, decision)
 	return decision
 }
 
@@ -128,20 +130,20 @@ func (e *CoreEngine) TryEvaluate(evalCtx EvaluationContext) (PolicyDecision, boo
 		if !found {
 			return PolicyDecision{}, false
 		}
-		telemetry.CacheOperations.WithLabelValues("L1", "hit").Inc()
+		telemetry.CacheL1Hit.Inc()
 		decision = e.decide(tenantData, evalCtx)
 	}
-	observeDecision(start, decision)
+	e.observe(start, decision)
 	return decision, true
 }
 
-func observeDecision(start time.Time, decision PolicyDecision) {
-	telemetry.PolicyEvalDuration.WithLabelValues(decision.RouteID, decision.Plan).Observe(time.Since(start).Seconds())
-	decisionStr := "deny"
-	if decision.Allowed {
-		decisionStr = "allow"
+func (e *CoreEngine) observe(start time.Time, d PolicyDecision) {
+	m, ok := e.metrics[metricKey{d.RouteID, d.Plan, d.Reason}]
+	if !ok { // not in the config (e.g. a plan published after startup)
+		m = newDecisionMetrics(d.RouteID, d.Plan, d.Reason)
 	}
-	telemetry.PolicyDecisions.WithLabelValues(decisionStr, decision.Reason, decision.RouteID, decision.Plan).Inc()
+	m.eval.Observe(time.Since(start).Seconds())
+	m.count.Inc()
 }
 
 func (e *CoreEngine) evaluateInternal(ctx context.Context, evalCtx EvaluationContext) PolicyDecision {
@@ -161,10 +163,10 @@ func (e *CoreEngine) evaluateInternal(ctx context.Context, evalCtx EvaluationCon
 		telemetry.RedisOperationDuration.WithLabelValues("GET").Observe(time.Since(startRedis).Seconds())
 
 		if err != nil {
-			telemetry.CacheOperations.WithLabelValues("L2", "miss").Inc()
+			telemetry.CacheL2Miss.Inc()
 			return cache.TenantData{}, err
 		}
-		telemetry.CacheOperations.WithLabelValues("L2", "hit").Inc()
+		telemetry.CacheL2Hit.Inc()
 		var data struct {
 			TenantID string `json:"tenantId"`
 			PlanCode string `json:"planCode"`

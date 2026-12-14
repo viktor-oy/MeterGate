@@ -421,6 +421,18 @@ func TestIntegration_Gateway(t *testing.T) {
 				t.Fatalf("%d of 10000 requests failed, first: %v", bad.Load(), firstErr.Load())
 			}
 		})
+
+		t.Run("dashboard metrics are exported", func(t *testing.T) {
+			if n := metric(t, in, "metergate_requests_total"); n == 0 {
+				t.Fatal("requests_total did not count the requests above")
+			}
+			if n := metric(t, in, "metergate_gateway_overhead_seconds_count"); n == 0 {
+				t.Fatal("no gateway overhead observed")
+			}
+			for _, name := range []string{"go_sched_latencies_seconds_count", "go_sched_pauses_total_gc_seconds_count", "go_memstats_mallocs_total"} {
+				metric(t, in, name)
+			}
+		})
 	})
 }
 
@@ -638,7 +650,7 @@ func redisOutage(t *testing.T, eng string) {
 	}
 }
 
-// metric reads one unlabelled sample from the diagnostics port.
+// metric reads one sample, e.g. name or name{label="v"}, from the diagnostics port.
 func metric(t *testing.T, in *instance, name string) float64 {
 	t.Helper()
 	_, body := do(t, "GET", in.diag+"/metrics", "", nil)
@@ -747,6 +759,9 @@ func TestIntegration_XDPShieldBlocksRepeated401s(t *testing.T) {
 		}
 		if resp, _ := do(t, "GET", in.diag+"/health", "", nil); resp.StatusCode != 200 {
 			t.Fatalf("diagnostics port = %d for a blocked client, want 200", resp.StatusCode)
+		}
+		if n := metric(t, in, `metergate_xdp_packets_total{action="drop"}`); n == 0 {
+			t.Fatal("the XDP drop counter did not move")
 		}
 	})
 }

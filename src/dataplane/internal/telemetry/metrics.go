@@ -1,11 +1,13 @@
 package telemetry
 
 import (
+	"regexp"
 	"sync/atomic"
 	"time"
 
 	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/overload"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
@@ -25,7 +27,23 @@ var (
 		0.00005, 0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005,
 		0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5,
 	}
+
+	// overheadBuckets: 1µs → 100ms. The gateway's own share of a request is microseconds; the
+	// upper buckets catch loop stalls and runtime pauses.
+	overheadBuckets = []float64{
+		0.000001, 0.0000025, 0.000005, 0.00001, 0.000025, 0.00005, 0.0001, 0.00025, 0.0005,
+		0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1,
+	}
 )
+
+func init() {
+	// The Go runtime's own latency, next to the gateway's: stop-the-world pauses (GC and other)
+	// and how long runnable goroutines wait for a CPU.
+	prometheus.Unregister(collectors.NewGoCollector())
+	prometheus.MustRegister(collectors.NewGoCollector(collectors.WithGoCollectorRuntimeMetrics(
+		collectors.GoRuntimeMetricsRule{Matcher: regexp.MustCompile(`^/sched/(pauses/total/(gc|other)|latencies):seconds$`)},
+	)))
+}
 
 var (
 	PolicyEvalDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
@@ -34,11 +52,17 @@ var (
 		Buckets: policyEvalBuckets,
 	}, []string{"route_id", "plan"})
 
-	ProxyUpstreamDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
-		Name:    "metergate_proxy_upstream_duration_seconds",
-		Help:    "Time spent waiting for the upstream API to respond",
-		Buckets: prometheus.DefBuckets,
-	}, []string{"route_id", "plan"})
+	// GatewayOverhead is the time a request spends in MeterGate itself, upstream time excluded.
+	GatewayOverhead = promauto.NewHistogram(prometheus.HistogramOpts{
+		Name:    "metergate_gateway_overhead_seconds",
+		Help:    "Latency MeterGate adds to a request: request head to first upstream write, plus response head to first client write",
+		Buckets: overheadBuckets,
+	})
+
+	Requests = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "metergate_requests_total",
+		Help: "Request heads parsed by the Data Plane",
+	})
 
 	RedisOperationDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "metergate_redis_operation_duration_seconds",
@@ -55,6 +79,12 @@ var (
 		Name: "metergate_cache_operations_total",
 		Help: "Total number of cache operations",
 	}, []string{"cache_level", "result"})
+
+	// Children made once: WithLabelValues hashes the labels and locks the vec on every call.
+	CacheL1Hit  = CacheOperations.WithLabelValues("L1", "hit")
+	CacheL1Miss = CacheOperations.WithLabelValues("L1", "miss")
+	CacheL2Hit  = CacheOperations.WithLabelValues("L2", "hit")
+	CacheL2Miss = CacheOperations.WithLabelValues("L2", "miss")
 )
 
 // DataplaneInfo is a constant-1 "info" metric (Prometheus build_info pattern) naming the I/O engine
@@ -118,3 +148,41 @@ var (
 		Help: "Requests answered 503 by the overload limiter",
 	}, fromLimiter(func(l *overload.Limiter) float64 { return float64(l.Shed()) }))
 )
+
+// XDP shield packet counters, read from the BPF per-CPU map at scrape time.
+var xdpStats atomic.Pointer[func() (passed, dropped uint64, err error)]
+
+// TrackXDP points metergate_xdp_packets_total at stats; nil (shield off) exports nothing.
+func TrackXDP(stats func() (passed, dropped uint64, err error)) {
+	if stats == nil {
+		xdpStats.Store(nil)
+		return
+	}
+	xdpStats.Store(&stats)
+}
+
+type xdpCollector struct{ desc *prometheus.Desc }
+
+func (c xdpCollector) Describe(ch chan<- *prometheus.Desc) { ch <- c.desc }
+
+func (c xdpCollector) Collect(ch chan<- prometheus.Metric) {
+	f := xdpStats.Load()
+	if f == nil {
+		return
+	}
+	passed, dropped, err := (*f)()
+	if err != nil {
+		ch <- prometheus.NewInvalidMetric(c.desc, err)
+		return
+	}
+	ch <- prometheus.MustNewConstMetric(c.desc, prometheus.CounterValue, float64(passed), "pass")
+	ch <- prometheus.MustNewConstMetric(c.desc, prometheus.CounterValue, float64(dropped), "drop")
+}
+
+func init() {
+	prometheus.MustRegister(xdpCollector{prometheus.NewDesc(
+		"metergate_xdp_packets_total",
+		"TCP packets to the proxy port the XDP shield passed or dropped",
+		[]string{"action"}, nil,
+	)})
+}

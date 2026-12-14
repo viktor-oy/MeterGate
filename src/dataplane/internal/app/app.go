@@ -267,9 +267,11 @@ func (a *App) Run(ctx context.Context) error {
 		go a.overload.Run(bgCtx)
 	}
 	if a.shield != nil {
+		telemetry.TrackXDP(a.shield.Stats)
 		detectorDone := make(chan struct{})
 		go func() { a.detector.Run(bgCtx); close(detectorDone) }()
 		defer func() {
+			telemetry.TrackXDP(nil)
 			stopBg()
 			<-detectorDone
 			if err := a.shield.Close(); err != nil {

@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/policy"
+	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/telemetry"
 )
 
 // A session is one client connection plus, while a request is in flight, one upstream connection.
@@ -47,6 +48,7 @@ type timeouts struct {
 type sessionConfig struct {
 	gate     *gate
 	timeouts timeouts
+	clock    func() int64 // fresh engine time; the now passed in is the loop iteration's
 }
 
 type session struct {
@@ -70,6 +72,12 @@ type session struct {
 	evalCtx    policy.EvaluationContext // copied, for the off-loop path
 	slot       bool                     // holds an overload limiter slot
 	upStart    int64                    // when the request was cleared to go upstream
+
+	// Gateway overhead of the current request: (sentAt - headAt) + (first client write - respAt).
+	headAt int64 // loop time of the read that completed the request head
+	sentAt int64 // first upstream write; 0 until then
+	respAt int64 // loop time of the read that brought the response head
+	timing bool  // observe at the next client write
 
 	// Upstream side.
 	hasUpstream   bool
@@ -178,6 +186,10 @@ func (s *session) clientRead(n int, now int64) effect {
 func (s *session) clientWrote(n int, now int64) effect {
 	s.coff += n
 	s.lastClient = now
+	if s.timing {
+		s.timing = false
+		telemetry.GatewayOverhead.Observe(float64(s.cfg.clock()-s.respAt+s.sentAt-s.headAt) / 1e9)
+	}
 	if s.coff < len(s.cout) {
 		return 0
 	}
@@ -209,6 +221,8 @@ func (s *session) parseRequest(now int64) effect {
 	if end > maxHeadSize+4 {
 		return s.fail(431)
 	}
+	telemetry.Requests.Inc()
+	s.headAt, s.sentAt, s.timing = now, 0, false
 	if err := s.p.parseRequest(s.cin[:end]); err != nil {
 		return s.fail(400)
 	}
@@ -239,6 +253,7 @@ func (s *session) parseRequest(now int64) effect {
 		}
 		s.cout = appendResponse(s.cout, 503, nil, time.Second, s.closeAfter)
 		s.finishRequest()
+		s.answeredHere()
 		return 0
 	}
 
@@ -270,6 +285,7 @@ func (s *session) admit(d policy.PolicyDecision, now int64) effect {
 		code := statusFor(d.Reason)
 		s.cout = appendResponse(s.cout, code, &s.decision, d.RetryAfter, s.closeAfter)
 		s.finishRequest()
+		s.answeredHere()
 		if code == 401 {
 			return fxUnauthorized
 		}
@@ -280,6 +296,11 @@ func (s *session) admit(d policy.PolicyDecision, now int64) effect {
 	s.respHeadDone, s.respStarted = false, false
 	s.lastUpstream, s.upStart = now, now
 	return fxConnect
+}
+
+// answeredHere times a response MeterGate wrote itself: head to first client write.
+func (s *session) answeredHere() {
+	s.sentAt, s.respAt, s.timing = s.headAt, s.headAt, true
 }
 
 // overloaded asks the limiter for a slot, held until the request finishes; true means shed.
@@ -360,6 +381,9 @@ func (s *session) upstreamConnected(reused bool, now int64) effect {
 func (s *session) upstreamWrote(n int, now int64) effect {
 	s.fwdOff += n
 	s.lastUpstream = now
+	if s.sentAt == 0 {
+		s.sentAt = s.cfg.clock()
+	}
 	if s.fwdOff == s.fwdEnd && s.bodyLeft > 0 {
 		// Body bigger than what is buffered: make room for the rest.
 		s.cin = s.cin[:0]
@@ -405,6 +429,7 @@ func (s *session) upstreamRead(n int, now int64) effect {
 		s.respLeft = int64(cl)
 	}
 	s.upReusable = !r.ConnectionClose() && s.respLeft != -2
+	s.respAt, s.timing = now, true
 	if s.slot {
 		s.cfg.gate.limiter.Sample(time.Duration(now - s.upStart))
 	}
@@ -482,6 +507,7 @@ func (s *session) upstreamFailed(now int64) effect {
 // upstreamBroken drops the upstream and answers with code if nothing was sent yet.
 func (s *session) upstreamBroken(code int) effect {
 	s.upReusable = false
+	s.timing = false // upstream failures are not gateway overhead
 	if s.slot {
 		s.cfg.gate.limiter.Fail()
 	}

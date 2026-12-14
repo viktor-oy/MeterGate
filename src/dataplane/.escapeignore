@@ -42,3 +42,4 @@ syscall.Errno(
 l.idx escapes
 internal/engine/lifecycle.go:
 internal/engine/uring_setup_linux.go:
+internal/policy/metrics.go:
