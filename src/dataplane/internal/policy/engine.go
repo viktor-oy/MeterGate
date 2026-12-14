@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"net/http"
 	"os"
 	"time"
@@ -25,6 +25,11 @@ const (
 	ReasonRateLimited      = "rate_limited"
 	ReasonInternalError    = "internal_error"
 	ReasonMissingHeader    = "missing_api_key_header"
+)
+
+var (
+	errNoHashSecret = errors.New("METERGATE_KEY_HASH_SECRET environment variable is required")
+	errKeyRevoked   = errors.New("api key revoked")
 )
 
 // PolicyDecision is passed by value (zero heap allocation)
@@ -65,7 +70,7 @@ type CoreEngine struct {
 func NewCoreEngine(cfg *config.MeterGateConfig, l1 *cache.L1Cache, rl *RateLimiter, rc redis.UniversalClient) (*CoreEngine, error) {
 	secret := os.Getenv("METERGATE_KEY_HASH_SECRET")
 	if secret == "" {
-		return nil, fmt.Errorf("METERGATE_KEY_HASH_SECRET environment variable is required")
+		return nil, errNoHashSecret
 	}
 	return &CoreEngine{
 		cfg:         cfg,
@@ -150,7 +155,7 @@ func (e *CoreEngine) evaluateInternal(ctx context.Context, evalCtx EvaluationCon
 			return cache.TenantData{}, err
 		}
 		if data.Revoked {
-			return cache.TenantData{}, fmt.Errorf("api key revoked")
+			return cache.TenantData{}, errKeyRevoked
 		}
 		return cache.TenantData{
 			TenantID: data.TenantID,

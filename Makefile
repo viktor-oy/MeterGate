@@ -3,8 +3,8 @@
 # make run (into ~/.local/bin, which may not be on PATH yet) is picked up by later recipes.
 MISE ?= $(shell command -v mise 2>/dev/null || { test -x "$(HOME)/.local/bin/mise" && echo "$(HOME)/.local/bin/mise"; })
 MISE_EXEC ?= $(if $(MISE),$(MISE) x -- ,)
-# Pinned mise CLI: closest release before the AGENTS.md dependency cutoff (Sep 26, 2025).
-MISE_VERSION ?= v2025.9.19
+# Pinned mise CLI: closest release before the AGENTS.md dependency cutoff (last commit date).
+MISE_VERSION ?= v2026.10.2
 
 CP_REPLICAS ?= 1
 DP_REPLICAS ?= 1

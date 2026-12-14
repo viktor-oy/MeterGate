@@ -248,3 +248,16 @@ func TestRateLimiter_CheckAndRecord_Concurrent(t *testing.T) {
 		t.Errorf("expected %d Incr calls, got %d", concurrency, mock.callCount())
 	}
 }
+
+func TestFormatRateLimitKey_ZeroAlloc(t *testing.T) {
+	if raceEnabled {
+		t.Skip("alloc counts are unreliable under -race")
+	}
+	allocs := testing.AllocsPerRun(1000, func() {
+		_, bufPtr := FormatRateLimitKey("tenant-abc", "route-xyz", 7, 28500000)
+		redisKeyPool.Put(bufPtr)
+	})
+	if allocs != 0 {
+		t.Fatalf("FormatRateLimitKey allocated %.1f times per call, want 0", allocs)
+	}
+}

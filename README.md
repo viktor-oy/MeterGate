@@ -46,7 +46,7 @@ The architecture is split into two distinct planes:
 - Exposes both OpenAPI REST (Swagger at `/docs`) and GraphQL (`/graphql`) sharing the exact same underlying services.
 - Acts as the single source of truth for Tenant, Plan, and API Key metadata.
 - **Leader-Elected Cache Syncing**: Asynchronously publishes authoritative cache states (Tenants/Keys) to the Redis L2 cluster. Uses a Redis Distributed Lock (`SET NX EX`) to ensure only one Control Plane node executes the heavy database sweep, preventing stampedes in horizontally scaled, multi-replica clusters.
-2. **Data Plane (Go 1.22+):** A highly concurrent, zero-allocation reverse proxy that sits on the hot path. It validates API keys and enforces distributed rate limits at over 50,000 QPS using local L1 caches and a sharded Redis L2 topology.
+2. **Data Plane (Go 1.27):** A highly concurrent, zero-allocation reverse proxy that sits on the hot path. It validates API keys and enforces distributed rate limits at over 50,000 QPS using local L1 caches and a sharded Redis L2 topology.
 
 ### Synchronisation Contract (Control Plane → Data Plane)
 
@@ -136,9 +136,12 @@ Every allowed request performs one synchronous Redis `INCR`, so a request that h
 - `metergate_redis_operation_duration_seconds`: 50µs → 2.5s.
 - `metergate_proxy_upstream_duration_seconds` keeps `DefBuckets` (upstream latency is milliseconds to seconds).
 
+### 13. Escape-Analysis Gate on Go 1.25+
+`make check-escapes` fails the build when `-gcflags=-m` reports a heap escape in a hot-path package. Since Go 1.25 the compiler also prints `append escapes to heap` for every `append` whose growth path would allocate, including appends into a pooled buffer that never grows in practice. `.escapeignore` skips that one message. Allocation-free behaviour is instead asserted at runtime with `testing.AllocsPerRun` (for example `TestFormatRateLimitKey_ZeroAlloc`); those tests skip under `-race`, where `sync.Pool` drops items on purpose.
+
 ## Local Development
 
-MeterGate uses `.mise.toml` to strictly lock development tooling versions. Ensure you have `mise` installed, then run `mise install` to provision Go 1.22+ and Node.js.
+MeterGate uses `.mise.toml` to strictly lock development tooling versions. Ensure you have `mise` installed, then run `mise install` to provision Go 1.27.1 and Node.js.
 
 ### Starting the Stack
 

@@ -26,3 +26,4 @@ make([]byte, 32768)
 context.backgroundCtx{}
 &httputil.ReverseProxy
 new([32768]byte)
+append escapes to heap
