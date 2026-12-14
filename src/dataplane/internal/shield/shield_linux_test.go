@@ -99,6 +99,20 @@ func TestXDP_PacketTable(t *testing.T) {
 	}
 }
 
+// One XDP program per interface and mode: a second shield must fail and release what it loaded.
+func TestOpen_InterfaceAlreadyShielded(t *testing.T) {
+	loadForTest(t) // skips without privileges
+	first, err := Open("lo", testPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	if second, err := Open("lo", testPort+1); err == nil {
+		second.Close()
+		t.Fatal("attached a second XDP program to lo")
+	}
+}
+
 func TestOpen_RejectsUnknownInterface(t *testing.T) {
 	if _, err := Open("no-such-if0", testPort); err == nil {
 		t.Fatal("attached to an interface that does not exist")

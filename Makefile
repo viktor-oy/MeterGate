@@ -28,10 +28,10 @@ endif
 
 COMPOSE_ARGS := -f $(INFRA_COMPOSE) -f infra/docker-compose.common.yml
 
-.PHONY: help install install-mise install-tools install-deps install-node-deps install-go-deps test test-unit test-intg test-cp test-dp smoke-test infra-up infra-deps-up infra-down infra-deps-down db-migrate-dev db-migrate-deploy dev test-telemetry load-test
+.PHONY: help install install-mise install-tools install-deps install-node-deps install-go-deps test test-unit test-intg test-cp test-dp test-dp-linux cover bpf-generate smoke-test infra-up infra-deps-up infra-down infra-deps-down db-migrate-dev db-migrate-deploy dev test-telemetry load-test
 
 help:
-	@printf '%s\n' "MeterGate targets: install install-mise install-tools install-deps install-node-deps install-go-deps test test-unit test-intg test-cp test-dp smoke-test infra-up infra-deps-up infra-down infra-deps-down db-migrate-dev db-migrate-deploy dev load-test"
+	@printf '%s\n' "MeterGate targets: install install-mise install-tools install-deps install-node-deps install-go-deps test test-unit test-intg test-cp test-dp test-dp-linux cover bpf-generate smoke-test infra-up infra-deps-up infra-down infra-deps-down db-migrate-dev db-migrate-deploy dev load-test"
 
 # ---- Dependency installation --------------------------------------------------
 # `make install` sets up a fresh machine: mise CLI -> pinned runtimes (.mise.toml) -> language deps.
@@ -113,6 +113,34 @@ test-dp-intg: infra-deps-up
 	cd src/dataplane && $(MISE_EXEC)go test -v -tags=integration -run=Integration ./...
 
 test-dp: test-dp-unit test-dp-intg
+
+# epoll, io_uring, XDP and CPU pinning need a Linux kernel, so these runs use the pinned Go image
+# on the compose network (from macOS too, through Colima or Docker Desktop):
+#   1. privileged: io_uring and XDP must work. Unit + in-process integration tests with the
+#      coverage gate, then the allocation test (it skips under -race).
+#   2. Docker's default seccomp profile blocks io_uring, so IO_ENGINE=auto must fall back to epoll.
+DP_LINUX_IMAGE := golang:1.27.1-bookworm
+DP_LINUX_RUN = docker run --rm --network metergate_default --cpus=2 \
+	-v "$(CURDIR)":/src -v "$(shell $(MISE_EXEC)go env GOMODCACHE)":/go/pkg/mod -v metergate-gobuild:/root/.cache/go-build \
+	-w /src/src/dataplane -e GOTOOLCHAIN=local -e GOFLAGS=-buildvcs=false \
+	-e TEST_UPSTREAM_URL=http://upstream:80 -e REDIS_HOST=redis:6379
+
+test-dp-linux: infra-deps-up
+	@echo "Running Data Plane tests on Linux (privileged: io_uring, epoll, XDP)..."
+	$(DP_LINUX_RUN) --privileged -e TEST_IO_URING=available -e TEST_XDP=required $(DP_LINUX_IMAGE) sh -c '\
+		make cover COVER_OUT=/tmp/cover.out || exit 1; \
+		go test -count=1 -tags=integration -run Allocations -v . > /tmp/alloc.txt; s=$$?; \
+		grep -E "per request|^(ok|FAIL)" /tmp/alloc.txt; exit $$s'
+	@echo "Running Data Plane tests on Linux (default seccomp: io_uring blocked)..."
+	$(DP_LINUX_RUN) -e TEST_IO_URING=blocked $(DP_LINUX_IMAGE) go test -count=1 -race ./internal/engine/
+
+# Coverage gate on this OS: engine, overload, policy and shield each >= 85%.
+cover: infra-deps-up
+	cd src/dataplane && $(MISE_EXEC)make cover
+
+# Rebuild the XDP object and its Go bindings (clang in the pinned builder image).
+bpf-generate:
+	cd src/dataplane && $(MISE_EXEC)make bpf-generate
 
 test-unit: test-cp-unit test-dp-unit
 test-intg: test-cp-intg test-dp-intg
