@@ -338,6 +338,9 @@ func (l *loop) drive(c *conn, fx effect) {
 
 // apply acts on effects; false means the conn was closed.
 func (l *loop) apply(c *conn, fx effect) bool {
+	if fx&fxUnauthorized != 0 {
+		l.r.unauthorized(c.cfd)
+	}
 	if fx&fxRelease != 0 {
 		l.release(c)
 	}

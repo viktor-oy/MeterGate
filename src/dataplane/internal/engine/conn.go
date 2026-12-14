@@ -23,10 +23,11 @@ const (
 type effect uint8
 
 const (
-	fxConnect effect = 1 << iota // attach an upstream connection; dial a new one if s.freshUpstream
-	fxResolve                    // run gate.resolve(s.evalCtx) off the loop, then call policyResolved
-	fxRelease                    // detach the upstream; pool it if s.upReusable, else close it
-	fxClose                      // close the client now
+	fxConnect      effect = 1 << iota // attach an upstream connection; dial a new one if s.freshUpstream
+	fxResolve                         // run gate.resolve(s.evalCtx) off the loop, then call policyResolved
+	fxRelease                         // detach the upstream; pool it if s.upReusable, else close it
+	fxClose                           // close the client now
+	fxUnauthorized                    // a 401 was queued: report the client's IP to the shield
 )
 
 const (
@@ -255,8 +256,12 @@ func (s *session) admit(d policy.PolicyDecision, now int64) effect {
 		if s.bodyLeft > 0 {
 			s.closeAfter = true // the rest of the body is not here to skip
 		}
-		s.cout = appendResponse(s.cout, statusFor(d.Reason), &s.decision, d.RetryAfter, s.closeAfter)
+		code := statusFor(d.Reason)
+		s.cout = appendResponse(s.cout, code, &s.decision, d.RetryAfter, s.closeAfter)
 		s.finishRequest()
+		if code == 401 {
+			return fxUnauthorized
+		}
 		return 0
 	}
 	s.st = stConnect

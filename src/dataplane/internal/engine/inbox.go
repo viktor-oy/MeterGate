@@ -30,6 +30,16 @@ func (b *base) lookup(ec policy.EvaluationContext, deliver func(policy.PolicyDec
 	}()
 }
 
+// unauthorized reports the peer of client fd, which was just answered 401.
+func (b *base) unauthorized(fd int) {
+	if b.denied == nil {
+		return
+	}
+	if ip, ok := peerIP(fd); ok {
+		b.denied(ip)
+	}
+}
+
 type result[C any] struct {
 	c   C
 	gen uint32

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"runtime"
 	"strings"
 	"time"
@@ -25,6 +26,8 @@ type Config struct {
 	Loops           int  // 0 means GOMAXPROCS
 	PinCPUs         bool // one CPU per loop thread (Linux)
 	Grace           time.Duration
+	// Unauthorized gets the client IP of every 401. It runs on a loop thread, so it must not block.
+	Unauthorized func(netip.Addr)
 }
 
 // Engine serves the proxy port until ctx is cancelled, then drains within Config.Grace.

@@ -210,6 +210,9 @@ func TestSession_DeniedRequestsGetGatewayResponses(t *testing.T) {
 			h.clientSends(getReq)
 			h.flush()
 			got := h.clientGot()
+			if reported := h.take(fxUnauthorized); reported != (tc.prefix == "HTTP/1.1 401 ") {
+				t.Fatalf("fxUnauthorized = %v for %q", reported, tc.prefix)
+			}
 			if !strings.HasPrefix(got, tc.prefix) || !strings.Contains(got, "Content-Length: 0\r\n") {
 				t.Fatalf("got %q", got)
 			}
@@ -255,6 +258,18 @@ func TestSession_L1MissResolvesOffLoop(t *testing.T) {
 	// A late duplicate result is ignored.
 	if fx := h.s.policyResolved(allowed, h.now); fx != 0 {
 		t.Fatalf("stale policy result produced fx %b", fx)
+	}
+}
+
+func TestSession_OffLoop401IsReported(t *testing.T) {
+	h := newHarness(t)
+	h.pol.l1Hit = false
+	h.clientSends(getReq)
+	if !h.take(fxResolve) {
+		t.Fatalf("want fxResolve, got fx %b", h.fx)
+	}
+	if fx := h.s.policyResolved(policy.PolicyDecision{Reason: policy.ReasonInvalidKey}, h.now); fx != fxUnauthorized {
+		t.Fatalf("off-loop 401 gave fx %b, want fxUnauthorized", fx)
 	}
 }
 

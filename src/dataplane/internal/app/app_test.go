@@ -1,6 +1,10 @@
 package app
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestUpstreamAddr(t *testing.T) {
 	cases := []struct{ in, want string }{
@@ -56,5 +60,26 @@ func TestPort(t *testing.T) {
 		if tc.wantErr != (err != nil) || (!tc.wantErr && got != tc.want) {
 			t.Errorf("env %q (set %v), configured %d: got %d, %v; want %d", tc.env, tc.set, tc.configured, got, err, tc.want)
 		}
+	}
+}
+
+func TestShieldSettings(t *testing.T) {
+	th, win, block, err := shieldSettings()
+	if err != nil || th != defaultShield401s || win != defaultShieldWindow || block != defaultShieldBlockFor {
+		t.Fatalf("defaults = %d %v %v %v", th, win, block, err)
+	}
+	t.Setenv("SHIELD_401_THRESHOLD", "7")
+	t.Setenv("SHIELD_401_WINDOW", "3s")
+	t.Setenv("SHIELD_BLOCK_FOR", "2m")
+	if th, win, block, err = shieldSettings(); err != nil || th != 7 || win != 3*time.Second || block != 2*time.Minute {
+		t.Fatalf("overrides = %d %v %v %v", th, win, block, err)
+	}
+	for env, bad := range map[string]string{"SHIELD_401_THRESHOLD": "-2", "SHIELD_401_WINDOW": "0s", "SHIELD_BLOCK_FOR": "later"} {
+		t.Run(env, func(t *testing.T) {
+			t.Setenv(env, bad)
+			if _, _, _, err := shieldSettings(); err == nil || !strings.Contains(err.Error(), env) {
+				t.Fatalf("%s=%s: err = %v", env, bad, err)
+			}
+		})
 	}
 }

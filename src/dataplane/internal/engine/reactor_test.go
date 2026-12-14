@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"runtime"
 	"strconv"
@@ -349,6 +350,32 @@ func TestEngine_GatewayErrors(t *testing.T) {
 				t.Fatalf("status %d close=%v", resp.StatusCode, resp.Close)
 			}
 		})
+	})
+}
+
+func TestEngine_Reports401ClientIPs(t *testing.T) {
+	eachEngine(t, func(t *testing.T, name string) {
+		up := newFakeUpstream(t)
+		var mu sync.Mutex
+		var got []netip.Addr
+		r := startEngine(t, name, up.addr(), func(c *Config) {
+			c.Unauthorized = func(ip netip.Addr) { mu.Lock(); got = append(got, ip); mu.Unlock() }
+		})
+		cl := dialClient(t, r.addr)
+		cl.get("/", "") // allowed: not reported
+		r.pol.deny.Store(true)
+		for _, hit := range []bool{true, false} { // decided on the loop, then off it
+			r.pol.l1Hit.Store(hit)
+			if resp, _ := cl.get("/", ""); resp.StatusCode != 401 {
+				t.Fatalf("status %d", resp.StatusCode)
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		lo := netip.MustParseAddr("127.0.0.1")
+		if len(got) != 2 || got[0] != lo || got[1] != lo {
+			t.Fatalf("reported %v, want 127.0.0.1 twice", got)
+		}
 	})
 }
 

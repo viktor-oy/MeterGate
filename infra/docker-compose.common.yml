@@ -41,8 +41,14 @@ services:
     # to epoll. A profile that allows just the io_uring syscalls is the production answer (todo).
     security_opt:
       - seccomp=unconfined
+    # The XDP shield loads BPF and attaches to eth0. A non-root user can't use added capabilities,
+    # so run as uid 0 holding only these. PERFMON: the verifier rejects the IP-options pointer math without it.
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [BPF, NET_ADMIN, PERFMON]
     environment:
       - METERGATE_PORT=8080
+      - SHIELD_IFACE=eth0
       - REDIS_HOST=redis:6379
       - METERGATE_CONFIG_PATH=/app/config/metergate.yml
       - IO_ENGINE=${IO_ENGINE:-auto}

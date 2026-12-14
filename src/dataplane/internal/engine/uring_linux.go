@@ -392,6 +392,9 @@ func (l *uloop) feed(c *uconn) effect {
 }
 
 func (l *uloop) apply(c *uconn, fx effect) bool {
+	if fx&fxUnauthorized != 0 {
+		l.e.unauthorized(c.cfd)
+	}
 	if fx&fxRelease != 0 {
 		l.detach(c)
 	}

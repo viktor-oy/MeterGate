@@ -102,6 +102,9 @@ func start(t *testing.T, upstreamTimeoutMs int, env map[string]string) *instance
 	if errors.Is(err, engine.ErrUnsupported) && os.Getenv("TEST_IO_URING") != "available" {
 		t.Skipf("app.New: %v", err) // io_uring under Docker's default seccomp profile
 	}
+	if err != nil && env["SHIELD_IFACE"] != "" && errors.Is(err, os.ErrPermission) && os.Getenv("TEST_XDP") != "required" {
+		t.Skipf("app.New: %v (XDP needs CAP_BPF and CAP_NET_ADMIN)", err)
+	}
 	if err != nil {
 		t.Fatalf("app.New: %v", err)
 	}
@@ -635,6 +638,42 @@ func redisOutage(t *testing.T, eng string) {
 	}
 }
 
+// After enough 401s the XDP shield drops the client's packets to the proxy port in the kernel,
+// while other ports (diagnostics here) still answer it.
+func TestIntegration_XDPShieldBlocksRepeated401s(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("XDP needs Linux")
+	}
+	forEachEngine(t, func(t *testing.T, eng string) {
+		in := start(t, 2500, map[string]string{"IO_ENGINE": eng, "SHIELD_IFACE": "lo", "SHIELD_401_THRESHOLD": "5"})
+		proxy := strings.TrimPrefix(in.base, "http://")
+		for i := 0; i < 5; i++ {
+			if resp := rawRequest(t, in.base, "GET / HTTP/1.1\r\nHost: gw\r\nx-api-key: not-a-real-key\r\n\r\n"); resp.StatusCode != 401 {
+				t.Fatalf("request %d: status %d", i, resp.StatusCode)
+			}
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			c, err := net.DialTimeout("tcp", proxy, 300*time.Millisecond)
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				break // the SYN was dropped: no SYN-ACK and no RST
+			}
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			c.Close()
+			if time.Now().After(deadline) {
+				t.Fatal("the proxy port still accepts a client blocked for repeated 401s")
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if resp, _ := do(t, "GET", in.diag+"/health", "", nil); resp.StatusCode != 200 {
+			t.Fatalf("diagnostics port = %d for a blocked client, want 200", resp.StatusCode)
+		}
+	})
+}
+
 func TestIntegration_FailsFastWithoutRedis(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "metergate.yml")
 	os.WriteFile(cfgPath, []byte(fmt.Sprintf(configTemplate, upstreamURL, 2500)), 0o644)
@@ -653,6 +692,10 @@ func TestIntegration_BadSettingsAreRejected(t *testing.T) {
 		{"METERGATE_UPSTREAM_URL", "http://upstream:80/prefix", "upstreamUrl"},
 		{"IO_ENGINE", "carrier-pigeon", "IO_ENGINE"},
 		{"IO_PIN_CPUS", "sometimes", "IO_PIN_CPUS"},
+		{"SHIELD_IFACE", "no-such-if0", "SHIELD_IFACE"}, // fails after the engine is built, so this also checks it is released
+		{"SHIELD_401_THRESHOLD", "0", "SHIELD_401_THRESHOLD"},
+		{"SHIELD_401_WINDOW", "soon", "SHIELD_401_WINDOW"},
+		{"SHIELD_BLOCK_FOR", "-1s", "SHIELD_BLOCK_FOR"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.env+"="+tc.value, func(t *testing.T) {

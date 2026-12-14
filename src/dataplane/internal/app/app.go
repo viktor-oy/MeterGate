@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/pprof"
+	"net/netip"
 	"net/url"
 	"os"
 	"runtime"
@@ -20,6 +21,7 @@ import (
 	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/config"
 	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/engine"
 	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/policy"
+	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/shield"
 	"github.com/anahvictoronyedikachi/metergate/src/dataplane/internal/telemetry"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/redis/go-redis/v9"
@@ -31,6 +33,11 @@ const (
 	defaultMetricsPort = 6060
 	defaultKeyHeader   = "x-api-key"
 	drainTimeout       = 10 * time.Second
+
+	// A client is blocked in XDP after this many 401s with no gap longer than the window.
+	defaultShield401s     = 20
+	defaultShieldWindow   = 10 * time.Second
+	defaultShieldBlockFor = time.Minute
 )
 
 // App is a configured Data Plane, ready to Run.
@@ -41,13 +48,16 @@ type App struct {
 	limiter   *policy.RateLimiter
 	policy    *policy.CoreEngine
 	engine    engine.Engine
+	shield    *shield.Shield // nil unless SHIELD_IFACE is set
+	detector  *shield.Detector
 	metricsLn net.Listener
 	ready     chan struct{}
 }
 
 // New reads the environment and config exactly as production does, connects to Redis and
 // binds both ports. Port 0 picks a free port. IO_ENGINE picks the event loop (default auto)
-// and IO_PIN_CPUS=true pins each loop thread to one CPU (Linux).
+// and IO_PIN_CPUS=true pins each loop thread to one CPU (Linux). SHIELD_IFACE attaches the XDP
+// shield to that interface (Linux); startup fails if it can't.
 func New() (*App, error) {
 	configPath := os.Getenv("METERGATE_CONFIG_PATH")
 	if configPath == "" {
@@ -67,6 +77,11 @@ func New() (*App, error) {
 		if pin, err = strconv.ParseBool(v); err != nil {
 			return nil, fmt.Errorf("IO_PIN_CPUS must be true or false, got %q", v)
 		}
+	}
+	iface := os.Getenv("SHIELD_IFACE")
+	threshold, window, blockFor, err := shieldSettings()
+	if err != nil {
+		return nil, err
 	}
 	keyHeader := cfg.Server.ApiKeyHeader
 	if keyHeader == "" {
@@ -99,6 +114,13 @@ func New() (*App, error) {
 		rc.Close()
 		return nil, err
 	}
+	var report func(netip.Addr)
+	if iface != "" {
+		a.detector = shield.NewDetector(threshold, window, blockFor, func(ip netip.Addr, ttl time.Duration) error {
+			return a.shield.Block(ip, ttl)
+		})
+		report = a.detector.Report
+	}
 	a.engine, err = engine.New(engine.Config{
 		Name:            os.Getenv("IO_ENGINE"),
 		Port:            proxyPort,
@@ -108,13 +130,46 @@ func New() (*App, error) {
 		KeyHeader:       keyHeader,
 		PinCPUs:         pin,
 		Grace:           drainTimeout,
+		Unauthorized:    report,
 	})
 	if err != nil {
 		a.metricsLn.Close()
 		rc.Close()
 		return nil, err
 	}
+	if iface != "" {
+		ap, _ := netip.ParseAddrPort(a.engine.Addr())
+		if a.shield, err = shield.Open(iface, int(ap.Port())); err != nil {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			a.engine.Run(ctx) // already cancelled: releases the listeners
+			a.metricsLn.Close()
+			rc.Close()
+			return nil, err
+		}
+		slog.Info("XDP shield attached", "iface", iface, "port", ap.Port(), "after", threshold, "window", window.String(), "blockFor", blockFor.String())
+	}
 	return a, nil
+}
+
+func shieldSettings() (threshold int, window, blockFor time.Duration, err error) {
+	threshold, window, blockFor = defaultShield401s, defaultShieldWindow, defaultShieldBlockFor
+	if v := os.Getenv("SHIELD_401_THRESHOLD"); v != "" {
+		if threshold, err = strconv.Atoi(v); err != nil || threshold < 1 {
+			return 0, 0, 0, fmt.Errorf("SHIELD_401_THRESHOLD must be a positive integer, got %q", v)
+		}
+	}
+	for _, d := range []struct {
+		env string
+		dst *time.Duration
+	}{{"SHIELD_401_WINDOW", &window}, {"SHIELD_BLOCK_FOR", &blockFor}} {
+		if v := os.Getenv(d.env); v != "" {
+			if *d.dst, err = time.ParseDuration(v); err != nil || *d.dst <= 0 {
+				return 0, 0, 0, fmt.Errorf("%s must be a positive duration, got %q", d.env, v)
+			}
+		}
+	}
+	return threshold, window, blockFor, nil
 }
 
 // upstreamAddr accepts http://host[:port] only: no TLS, and the request URI is forwarded as is.
@@ -169,6 +224,17 @@ func (a *App) Run(ctx context.Context) error {
 	sweepCtx, stopSweep := context.WithCancel(context.Background())
 	a.l1.StartSweeper(sweepCtx)
 	defer stopSweep()
+	if a.shield != nil {
+		detectorDone := make(chan struct{})
+		go func() { a.detector.Run(sweepCtx); close(detectorDone) }()
+		defer func() {
+			stopSweep()
+			<-detectorDone
+			if err := a.shield.Close(); err != nil {
+				slog.Error("XDP shield detach failed", "error", err)
+			}
+		}()
+	}
 
 	diag := &http.Server{Handler: a.diagnostics()}
 	diagErr := make(chan error, 1)

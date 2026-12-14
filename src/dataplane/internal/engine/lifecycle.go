@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"sync"
 	"time"
 )
@@ -20,6 +21,7 @@ type base struct {
 	epoch   time.Time
 	pin     bool
 	cpus    []int
+	denied  func(netip.Addr)
 	baseCtx context.Context
 	cancel  context.CancelFunc
 	resolve sync.WaitGroup
@@ -27,10 +29,11 @@ type base struct {
 
 func newBase(cfg Config) *base {
 	b := &base{
-		cfg:   sessionConfig{gate: &gate{policy: cfg.Policy, keyHeader: cfg.KeyHeader}, timeouts: sessionTimeouts(cfg)},
-		grace: cfg.Grace,
-		epoch: time.Now(),
-		pin:   cfg.PinCPUs,
+		cfg:    sessionConfig{gate: &gate{policy: cfg.Policy, keyHeader: cfg.KeyHeader}, timeouts: sessionTimeouts(cfg)},
+		grace:  cfg.Grace,
+		epoch:  time.Now(),
+		pin:    cfg.PinCPUs,
+		denied: cfg.Unauthorized,
 	}
 	b.baseCtx, b.cancel = context.WithCancel(context.Background())
 	if b.pin {
