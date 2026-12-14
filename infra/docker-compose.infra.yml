@@ -30,6 +30,12 @@ services:
       timeout: 3s
       retries: 20
 
+  # Dummy upstream for dev, load tests and data plane integration tests.
+  upstream:
+    image: traefik/whoami:v1.12.0
+    ports:
+      - "8000:80"
+
   prometheus:
     image: prom/prometheus:v2.54.1
     ports:

@@ -95,6 +95,11 @@ func LoadConfig(path string) (*MeterGateConfig, error) {
 
 
 
+	// Lets native dev and tests reach the upstream without editing the shared file.
+	if v := os.Getenv("METERGATE_UPSTREAM_URL"); v != "" {
+		cfg.Proxy.UpstreamUrl = v
+	}
+
 	if cfg.Proxy.UpstreamUrl == "" {
 		return nil, fmt.Errorf("upstreamUrl is required in proxy configuration for fail-fast boot")
 	}

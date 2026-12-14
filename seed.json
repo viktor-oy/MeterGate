@@ -9,5 +9,18 @@
     "id": "f6a4274e-8702-4015-8f2c-fc51dbf9c7c1",
     "name": "Local demo key",
     "plaintext": "mg_demo_local_plaintext_key"
+  },
+  "bench": {
+    "tenant": {
+      "slug": "load-test",
+      "name": "Load Test",
+      "planCode": "bench",
+      "id": "6d33144d-8af3-4ce1-b56d-7a0f29f936a0"
+    },
+    "apiKey": {
+      "id": "ea658ff9-4286-4c05-9f3e-e6b8e3684a0b",
+      "name": "Load test key",
+      "plaintext": "mg_bench_local_plaintext_key"
+    }
   }
 }

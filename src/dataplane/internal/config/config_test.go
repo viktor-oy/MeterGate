@@ -63,6 +63,7 @@ func TestInitRedisClient_FailFast(t *testing.T) {
 }
 
 func TestLoadConfig_MissingUpstreamUrl(t *testing.T) {
+	t.Setenv("METERGATE_UPSTREAM_URL", "")
 	tempDir := t.TempDir()
 	yamlPath := filepath.Join(tempDir, "metergate-missing.yml")
 
@@ -113,4 +114,29 @@ func TestRedisPoolConfigFromEnv(t *testing.T) {
 			assert.Error(t, err)
 		})
 	}
+}
+
+func TestLoadConfig_UpstreamURLEnvOverride(t *testing.T) {
+	yamlPath := filepath.Join(t.TempDir(), "metergate.yml")
+	assert.NoError(t, os.WriteFile(yamlPath, []byte("proxy:\n  upstreamUrl: http://upstream:80\n"), 0644))
+
+	t.Setenv("METERGATE_UPSTREAM_URL", "")
+	cfg, err := config.LoadConfig(yamlPath)
+	assert.NoError(t, err)
+	assert.Equal(t, "http://upstream:80", cfg.Proxy.UpstreamUrl)
+
+	t.Setenv("METERGATE_UPSTREAM_URL", "http://localhost:8000")
+	cfg, err = config.LoadConfig(yamlPath)
+	assert.NoError(t, err)
+	assert.Equal(t, "http://localhost:8000", cfg.Proxy.UpstreamUrl)
+}
+
+func TestLoadConfig_UpstreamURLEnvSatisfiesRequirement(t *testing.T) {
+	yamlPath := filepath.Join(t.TempDir(), "metergate.yml")
+	assert.NoError(t, os.WriteFile(yamlPath, []byte("proxy:\n  upstreamUrl: \"\"\n"), 0644))
+
+	t.Setenv("METERGATE_UPSTREAM_URL", "http://localhost:8000")
+	cfg, err := config.LoadConfig(yamlPath)
+	assert.NoError(t, err)
+	assert.Equal(t, "http://localhost:8000", cfg.Proxy.UpstreamUrl)
 }

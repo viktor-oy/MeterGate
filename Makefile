@@ -20,10 +20,10 @@ endif
 ifeq ($(CLUSTER_MODE), 1)
   export REDIS_CLUSTER_MODE := true
   INFRA_COMPOSE := infra/docker-compose.cluster.yml
-  DEPS_TARGETS := postgres redis redis-node-2 redis-node-3 redis-cluster-init prometheus grafana
+  DEPS_TARGETS := postgres redis redis-node-2 redis-node-3 redis-cluster-init upstream prometheus grafana
 else
   INFRA_COMPOSE := infra/docker-compose.infra.yml
-  DEPS_TARGETS := postgres redis prometheus grafana
+  DEPS_TARGETS := postgres redis upstream prometheus grafana
 endif
 
 COMPOSE_ARGS := -f $(INFRA_COMPOSE) -f infra/docker-compose.common.yml
@@ -144,7 +144,7 @@ test-telemetry:
 LOAD_TEST_QPS         ?= $(or $(QPS),3000)
 LOAD_TEST_DURATION    ?= $(or $(DURATION),30s)
 LOAD_TEST_CONCURRENCY ?= $(or $(CONCURRENCY),50)
-LOAD_TEST_API_KEY     ?= $(shell node -e "try{console.log(require('./seed.json').apiKey.plaintext)}catch(e){}" 2>/dev/null)
+LOAD_TEST_API_KEY     ?= $(shell node -e "try{console.log(require('./seed.json').bench.apiKey.plaintext)}catch(e){}" 2>/dev/null)
 LOAD_TEST_CHAOS       ?= $(or $(CHAOS),false)
 
 load-test:

@@ -231,7 +231,7 @@ func labelsMatch(labels, filter map[string]string) bool {
 	return true
 }
 
-// resolveAPIKey uses --api-key if set, otherwise the key in seed.json.
+// resolveAPIKey uses --api-key if set, otherwise the bench key in seed.json (high limit, so requests reach the upstream).
 func resolveAPIKey(explicit string) string {
 	if explicit != "" {
 		return explicit
@@ -241,14 +241,16 @@ func resolveAPIKey(explicit string) string {
 		return ""
 	}
 	var seed struct {
-		APIKey struct {
-			Plaintext string `json:"plaintext"`
-		} `json:"apiKey"`
+		Bench struct {
+			APIKey struct {
+				Plaintext string `json:"plaintext"`
+			} `json:"apiKey"`
+		} `json:"bench"`
 	}
 	if err := json.Unmarshal(data, &seed); err != nil {
 		return ""
 	}
-	return seed.APIKey.Plaintext
+	return seed.Bench.APIKey.Plaintext
 }
 
 type dataPlaneState int

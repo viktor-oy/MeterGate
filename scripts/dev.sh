@@ -52,7 +52,7 @@ CP_PID=$!
 DISABLE_ZERO_ALLOC="${DISABLE_ZERO_ALLOC:-false}"
 echo "Starting Data Plane (DISABLE_ZERO_ALLOC=$DISABLE_ZERO_ALLOC)..."
 # We pass environment variables so data plane runs on its dedicated port
-cd src/dataplane && DISABLE_ZERO_ALLOC=$DISABLE_ZERO_ALLOC METERGATE_PORT=$DP_PORT METERGATE_CONFIG_PATH="../../infra/metergate.yml" REDIS_HOST="localhost:6379" METERGATE_KEY_HASH_SECRET="local-demo-secret-change-me" mise x -- go run cmd/dataplane/main.go &
+cd src/dataplane && DISABLE_ZERO_ALLOC=$DISABLE_ZERO_ALLOC METERGATE_PORT=$DP_PORT METERGATE_CONFIG_PATH="../../infra/metergate.yml" METERGATE_UPSTREAM_URL="http://localhost:8000" REDIS_HOST="localhost:6379" METERGATE_KEY_HASH_SECRET="local-demo-secret-change-me" mise x -- go run cmd/dataplane/main.go &
 DP_PID=$!
 
 echo ""

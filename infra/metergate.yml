@@ -3,7 +3,7 @@ server:
   apiKeyHeader: x-api-key
 
 proxy:
-  upstreamUrl: http://sample-api:8000
+  upstreamUrl: http://upstream:80
   upstreamTimeoutMs: 2500
 
 cache:
@@ -43,4 +43,11 @@ plans:
     groups:
       graphql:
         limit: 20
+        unit: minute
+  bench:
+    displayName: Load Test
+    shardCount: 3
+    groups:
+      graphql:
+        limit: 10000000
         unit: minute
