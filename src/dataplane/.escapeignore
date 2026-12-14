@@ -26,3 +26,12 @@ context.backgroundCtx{}
 new([32768]byte)
 append escapes to heap
 &targetState
+&session{
+&headParser{
+new(bufio.Reader)
+make([]byte, max(bufio.size, 16))
+make([]byte, 0, 16384)
+make([]byte, 0, 32768)
+make([]byte, 4096)
+([]byte)("GET")
+make([]byte, len(stringslite.s))
