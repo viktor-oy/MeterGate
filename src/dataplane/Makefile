@@ -1,4 +1,4 @@
-.PHONY: check-escapes pre-commit test lint bpf-generate cover
+.PHONY: check-escapes pre-commit test lint fmt fmt-check bpf-generate cover
 
 check-escapes:
 	@echo "Running Escape Analysis (Enforcing Zero-Allocation on Hot Path)..."
@@ -22,7 +22,15 @@ test:
 	@echo "Running tests with race detector..."
 	go test -v -race ./...
 
-lint:
+fmt:
+	gofmt -l -w .
+
+fmt-check:
+	@files=$$(gofmt -l .); if [ -n "$$files" ]; then \
+		echo "ERROR: gofmt needed (run make fmt):"; echo "$$files"; exit 1; \
+	fi
+
+lint: fmt-check
 	@echo "Running govet..."
 	go vet ./...
 

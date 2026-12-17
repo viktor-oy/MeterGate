@@ -10,10 +10,10 @@ MISE_VERSION ?= v2026.10.2
 DEPS_TARGETS := postgres redis upstream prometheus grafana
 COMPOSE_ARGS := -f infra/docker-compose.infra.yml -f infra/docker-compose.common.yml
 
-.PHONY: help install install-mise install-tools install-deps install-node-deps install-go-deps test test-unit test-intg test-cp test-dp test-dp-linux cover bpf-generate smoke-test infra-up infra-deps-up infra-down infra-deps-down db-migrate-dev db-migrate-deploy dev test-telemetry load-test
+.PHONY: help install install-mise install-tools install-deps install-node-deps install-go-deps test test-unit test-intg test-cp test-dp test-dp-linux cover fmt bpf-generate smoke-test infra-up infra-deps-up infra-down infra-deps-down db-migrate-dev db-migrate-deploy dev test-telemetry load-test
 
 help:
-	@printf '%s\n' "MeterGate targets: install install-mise install-tools install-deps install-node-deps install-go-deps test test-unit test-intg test-cp test-dp test-dp-linux cover bpf-generate smoke-test infra-up infra-deps-up infra-down infra-deps-down db-migrate-dev db-migrate-deploy dev load-test"
+	@printf '%s\n' "MeterGate targets: install install-mise install-tools install-deps install-node-deps install-go-deps test test-unit test-intg test-cp test-dp test-dp-linux cover fmt bpf-generate smoke-test infra-up infra-deps-up infra-down infra-deps-down db-migrate-dev db-migrate-deploy dev load-test"
 
 # ---- Dependency installation --------------------------------------------------
 # `make install` sets up a fresh machine: mise CLI -> pinned runtimes (.mise.toml) -> language deps.
@@ -85,6 +85,7 @@ test-cp-intg: infra-deps-up
 test-cp: test-cp-unit test-cp-intg
 
 test-dp-unit:
+	cd src/dataplane && $(MISE_EXEC)make fmt-check
 	@echo "Running Data Plane unit tests..."
 	cd src/dataplane && $(MISE_EXEC)go test -v -short ./...
 	@echo "Running Escape Analysis (Zero Allocation Check)..."
@@ -115,6 +116,11 @@ test-dp-linux: infra-deps-up
 		grep -E "per request|^(ok|FAIL)" /tmp/alloc.txt; exit $$s'
 	@echo "Running Data Plane tests on Linux (default seccomp: io_uring blocked)..."
 	$(DP_LINUX_RUN) -e TEST_IO_URING=blocked $(DP_LINUX_IMAGE) go test -count=1 -race ./internal/engine/
+
+# gofmt every Go file in the repo; test-dp-unit fails while any is left unformatted.
+fmt:
+	cd src/dataplane && $(MISE_EXEC)make fmt
+	$(MISE_EXEC)gofmt -l -w scripts
 
 # Coverage gate on this OS: engine, overload, policy and shield each >= 85%.
 cover: infra-deps-up

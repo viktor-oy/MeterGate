@@ -284,6 +284,9 @@ make test-dp-linux
 
 # Coverage gate on this OS (engine, overload, policy, shield >= 85%)
 make cover
+
+# gofmt all Go code; make test fails while any file is unformatted
+make fmt
 ```
 
 ### API Documentation
