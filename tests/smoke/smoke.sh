@@ -3,6 +3,12 @@ set -e
 
 echo "Running Control Plane Smoke Test (Binary Blackbox)..."
 
+# Use mise's pinned Node and Go even when mise isn't activated in this shell (like the Makefile).
+MISE=$(command -v mise || echo "$HOME/.local/bin/mise")
+if [ -x "$MISE" ]; then
+    eval "$("$MISE" env -s bash)"
+fi
+
 export CP_REPLICAS=${CP_REPLICAS:-1}
 export DP_REPLICAS=${DP_REPLICAS:-1}
 
@@ -53,7 +59,7 @@ echo "Building and starting Data Plane..."
 cd src/dataplane
 export REDIS_HOST="localhost:6379"
 export METERGATE_UPSTREAM_URL="http://localhost:8000"
-mise x -- go build -o ../../bin/test-dataplane cmd/dataplane/main.go
+go build -o ../../bin/test-dataplane cmd/dataplane/main.go
 cd ../..
 
 for (( i=0; i<DP_REPLICAS; i++ )); do
