@@ -93,8 +93,6 @@ func (c *L1Cache) SetTenantData(keyHash APIKeyHash, data TenantData) {
 	shard.Unlock()
 }
 
-
-
 // FetchTenantWithSingleflight deduplicates simultaneous requests for the same API key,
 // preventing a Thundering Herd effect on the Redis L2 or PostgreSQL database.
 func (c *L1Cache) FetchTenantWithSingleflight(keyHash APIKeyHash, fetchFn func() (TenantData, error)) (TenantData, error) {
@@ -115,14 +113,14 @@ func (c *L1Cache) FetchTenantWithSingleflight(keyHash APIKeyHash, fetchFn func()
 			telemetry.CacheL1Hit.Inc()
 			return data, nil
 		}
-		
+
 		telemetry.CacheL1Miss.Inc()
 		// Actually fetch from L2/DB
 		data, fetchErr := fetchFn()
 		if fetchErr != nil {
 			return TenantData{}, fetchErr
 		}
-		
+
 		// Update L1 cache with dynamic TTL
 		c.SetTenantData(keyHash, data)
 		return data, nil
@@ -134,7 +132,7 @@ func (c *L1Cache) FetchTenantWithSingleflight(keyHash APIKeyHash, fetchFn func()
 	return res.(TenantData), nil
 }
 
-// StartSweeper begins a background goroutine that passively cleans up expired keys 
+// StartSweeper begins a background goroutine that passively cleans up expired keys
 // from the shards every 10 seconds to prevent memory leaks.
 func (c *L1Cache) StartSweeper(ctx context.Context) {
 	go func() {

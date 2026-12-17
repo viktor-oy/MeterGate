@@ -15,8 +15,8 @@ import (
 )
 
 type MeterGateConfig struct {
-	Server          ServerConfig    `yaml:"server"`
-	Proxy           ProxyConfig     `yaml:"proxy"`
+	Server ServerConfig `yaml:"server"`
+	Proxy  ProxyConfig  `yaml:"proxy"`
 
 	Cache           CacheConfig     `yaml:"cache"`
 	ProtectedRoutes []RouteConfig   `yaml:"protectedRoutes"`
@@ -32,7 +32,6 @@ type ProxyConfig struct {
 	UpstreamUrl       string `yaml:"upstreamUrl"`
 	UpstreamTimeoutMs int    `yaml:"upstreamTimeoutMs"`
 }
-
 
 type CacheConfig struct {
 	L1 L1CacheConfig `yaml:"l1"`
@@ -61,8 +60,8 @@ type RouteConfig struct {
 }
 
 type Plan struct {
-	DisplayName string                       `yaml:"displayName"`
-	ShardCount  int                          `yaml:"shardCount"`
+	DisplayName string                          `yaml:"displayName"`
+	ShardCount  int                             `yaml:"shardCount"`
 	Groups      map[string]RateLimitGroupConfig `yaml:"groups"`
 }
 
@@ -70,8 +69,6 @@ type RateLimitGroupConfig struct {
 	Limit int    `yaml:"limit"`
 	Unit  string `yaml:"unit"`
 }
-
-
 
 // LoadConfig parses the metergate.yml file.
 func LoadConfig(path string) (*MeterGateConfig, error) {
@@ -92,8 +89,6 @@ func LoadConfig(path string) (*MeterGateConfig, error) {
 			}
 		}
 	}
-
-
 
 	// Lets native dev and tests reach the upstream without editing the shared file.
 	if v := os.Getenv("METERGATE_UPSTREAM_URL"); v != "" {

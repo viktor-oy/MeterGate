@@ -32,7 +32,6 @@ func TestL1Cache_TenantData(t *testing.T) {
 	}
 }
 
-
 func TestL1Cache_FetchTenantWithSingleflight(t *testing.T) {
 	c := NewL1Cache(30)
 	var apiKey APIKeyHash

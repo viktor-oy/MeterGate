@@ -44,7 +44,6 @@ protectedRoutes:
 	assert.Equal(t, 8080, cfg.Server.Port)
 	assert.Equal(t, "x-api-key", cfg.Server.ApiKeyHeader)
 
-	
 	assert.Len(t, cfg.Plans, 1)
 	assert.Equal(t, "Free Tier", cfg.Plans["free"].DisplayName)
 	assert.Equal(t, 1, cfg.Plans["free"].ShardCount)
@@ -56,7 +55,7 @@ protectedRoutes:
 func TestInitRedisClient_FailFast(t *testing.T) {
 	// Unset REDIS_HOST to trigger fail-fast behavior
 	os.Unsetenv("REDIS_HOST")
-	
+
 	_, err := config.InitRedisClient()
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "REDIS_HOST environment variable is required")
@@ -80,8 +79,6 @@ proxy:
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "upstreamUrl is required")
 }
-
-
 
 func TestRedisPoolConfigFromEnv(t *testing.T) {
 	t.Run("defaults keep a warm floor of half the pool", func(t *testing.T) {
