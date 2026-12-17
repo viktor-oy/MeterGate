@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"os"
 	"time"
 
@@ -260,15 +259,4 @@ func matchPathPrefix(path, prefix string) bool {
 		}
 	}
 	return true
-}
-
-// ExtractEvaluationContext builds the evaluation context directly from the HTTP request
-// without escaping parameters to the heap.
-func ExtractEvaluationContext(r *http.Request, apiKeyHeader string) EvaluationContext {
-	return EvaluationContext{
-		APIKey:   r.Header.Get(apiKeyHeader),
-		Method:   r.Method,
-		Path:     r.URL.Path,
-		ClientIP: r.RemoteAddr,
-	}
 }
