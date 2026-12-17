@@ -2,10 +2,10 @@
 - Validate `shardCount` bounds at config load in both planes (zod and Go): every salt shard is a `GET` per aggregator tick, so a large count multiplies Redis reads.
 - Detect mid-flight plan window/shard reconfiguration in the aggregator (flush the old window's keys on change) to prevent cross-window rate limit desynchronization.
 - Redis Cluster: the aggregator's `MULTI` pipeline (`INCRBY`/`EXPIRE`/`GET` per salt key) is untested against the 3-shard cluster topology with `shardCount > 1`; add an integration test and check CROSSSLOT handling.
+- Redis Cluster: bring back a cluster compose setup (removed with `docker-compose.cluster.yml`), and give the Data Plane a cluster client: with one address and no cluster flag, go-redis builds a single-node client that won't follow `MOVED`; set `IsClusterMode` from `REDIS_CLUSTER_MODE` or pass every node.
 - Parameterize `idleEvictAfter` (60s) in the aggregator.
 - ensure various cleanup routines vary their interval based on current req/sec load
 - necessary src/controlplane/observability?
-- Network Partition Chaos Test (Toxiproxy/Pumba): Prove Quorum write-fencing (min-replicas-to-write: 1) prevents split-brain writes during an isolated AZ partition.
 - Rewrite NestJS Intg tests as true binary blackbox tests (start service via CLI instead of using NestJS testing module)
 - add e2e tests
 - Probabilistic Sampling: Let the Data Plane use probabilistic sampling (e.g. 1%) when building OTLP JSON telemetry batches.

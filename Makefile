@@ -6,27 +6,9 @@ MISE_EXEC ?= $(if $(MISE),$(MISE) x -- ,)
 # Pinned mise CLI: closest release before the AGENTS.md dependency cutoff (last commit date).
 MISE_VERSION ?= v2026.10.2
 
-CP_REPLICAS ?= 1
-DP_REPLICAS ?= 1
-CLUSTER_MODE ?= 0
-
-ifneq ($(CP_REPLICAS), 1)
-  CLUSTER_MODE = 1
-endif
-ifneq ($(DP_REPLICAS), 1)
-  CLUSTER_MODE = 1
-endif
-
-ifeq ($(CLUSTER_MODE), 1)
-  export REDIS_CLUSTER_MODE := true
-  INFRA_COMPOSE := infra/docker-compose.cluster.yml
-  DEPS_TARGETS := postgres redis redis-node-2 redis-node-3 redis-cluster-init upstream prometheus grafana
-else
-  INFRA_COMPOSE := infra/docker-compose.infra.yml
-  DEPS_TARGETS := postgres redis upstream prometheus grafana
-endif
-
-COMPOSE_ARGS := -f $(INFRA_COMPOSE) -f infra/docker-compose.common.yml
+# CP_REPLICAS / DP_REPLICAS (env) scale the planes; every replica shares the one Redis.
+DEPS_TARGETS := postgres redis upstream prometheus grafana
+COMPOSE_ARGS := -f infra/docker-compose.infra.yml -f infra/docker-compose.common.yml
 
 .PHONY: help install install-mise install-tools install-deps install-node-deps install-go-deps test test-unit test-intg test-cp test-dp test-dp-linux cover bpf-generate smoke-test infra-up infra-deps-up infra-down infra-deps-down db-migrate-dev db-migrate-deploy dev test-telemetry load-test
 
