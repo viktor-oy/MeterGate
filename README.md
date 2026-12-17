@@ -276,11 +276,19 @@ IO_ENGINE=kqueue OVERLOAD_MAX_INFLIGHT= make dev
 ### Running Tests
 
 ```bash
-# Execute unit, integration, and blackbox smoke tests across both planes
+# Unit, integration and blackbox smoke tests across both planes, then the Data Plane's Linux run
 make test
+
+# Same, without the Linux run (saves a few minutes)
+SKIP_LINUX=1 make test
 
 # Data Plane on Linux from any host: io_uring, epoll, XDP, pinning, the seccomp fallback, coverage
 make test-dp-linux
+```
+
+`make test-dp-linux` runs the suite in a privileged `golang` container. On macOS that container gets the kernel of Docker's Linux VM (Colima or Docker Desktop), so io_uring and XDP are tested against a real Linux kernel. Plain `go test` on macOS uses kqueue and skips the XDP tests.
+
+```bash
 
 # Coverage gate on this OS (engine, overload, policy, shield >= 85%)
 make cover

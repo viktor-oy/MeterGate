@@ -72,7 +72,8 @@ db-migrate-deploy:
 	@echo "Deploying Prisma migrations..."
 	DATABASE_URL=postgresql://metergate:metergate@localhost:5432/metergate?schema=public $(MISE_EXEC)npx prisma migrate deploy
 
-test: smoke-test test-cp test-dp
+# Includes the Data Plane's Linux run in Docker; SKIP_LINUX=1 leaves it out.
+test: smoke-test test-cp test-dp $(if $(filter 1,$(SKIP_LINUX)),,test-dp-linux)
 
 test-cp-unit:
 	@echo "Running Control Plane unit tests..."
@@ -98,7 +99,7 @@ test-dp-intg: infra-deps-up
 test-dp: test-dp-unit test-dp-intg
 
 # epoll, io_uring, XDP and CPU pinning need a Linux kernel, so these runs use the pinned Go image
-# on the compose network (from macOS too, through Colima or Docker Desktop):
+# on the compose network. On macOS the container gets the kernel of Docker's VM (Colima or Docker Desktop):
 #   1. privileged: io_uring and XDP must work. Unit + in-process integration tests with the
 #      coverage gate, then the allocation test (it skips under -race).
 #   2. Docker's default seccomp profile blocks io_uring, so IO_ENGINE=auto must fall back to epoll.
