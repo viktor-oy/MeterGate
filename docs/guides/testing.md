@@ -3,7 +3,7 @@
 ## Running Tests
 
 ```bash
-# Unit, integration and blackbox smoke tests across both planes, then the Data Plane's Linux run
+# Docs links, then unit, integration and blackbox smoke tests across both planes, then the Data Plane's Linux run
 make test
 
 # Same, without the Linux run (saves a few minutes)
@@ -23,11 +23,12 @@ make fmt
 
 ## What `make test` Runs
 
-1. **Smoke test** (`tests/smoke/smoke.sh`): builds both planes, runs them as native processes against the Docker dependencies, and checks both health endpoints, `/metrics`, that an empty GraphQL request gets a 400, and that the seeded tenant and key are in the database. It sends no traffic through the proxy; the integration suites do.
-2. **Control Plane:** Jest unit tests (`tests/unit`), then integration tests (`tests/integration`) against PostgreSQL and Redis.
-3. **Data Plane unit:** a gofmt check, `go test -short ./...`, then the [escape-analysis gate](#escape-analysis-gate-on-go-125).
-4. **Data Plane integration:** the [in-process suite](#in-process-integration-testing) on this OS's engines.
-5. **Linux run:** `make test-dp-linux`, left out with `SKIP_LINUX=1`.
+1. **Docs links** (`make docs-check`, `scripts/docs-check`): every relative link and `#anchor` in the tracked Markdown must resolve to a file git ships, so a link to a gitignored file fails too. External URLs aren't fetched.
+2. **Smoke test** (`tests/smoke/smoke.sh`): builds both planes, runs them as native processes against the Docker dependencies, and checks both health endpoints, `/metrics`, that an empty GraphQL request gets a 400, and that the seeded tenant and key are in the database. It sends no traffic through the proxy; the integration suites do.
+3. **Control Plane:** Jest unit tests (`tests/unit`), then integration tests (`tests/integration`) against PostgreSQL and Redis.
+4. **Data Plane unit:** a gofmt check, `go test -short ./...`, then the [escape-analysis gate](#escape-analysis-gate-on-go-125).
+5. **Data Plane integration:** the [in-process suite](#in-process-integration-testing) on this OS's engines.
+6. **Linux run:** `make test-dp-linux`, left out with `SKIP_LINUX=1`.
 
 Each step that needs them starts the Docker dependencies first (`make infra-deps-up`).
 

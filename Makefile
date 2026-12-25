@@ -10,10 +10,10 @@ MISE_VERSION ?= v2026.10.2
 DEPS_TARGETS := postgres redis upstream prometheus grafana
 COMPOSE_ARGS := -f infra/docker-compose.infra.yml -f infra/docker-compose.common.yml
 
-.PHONY: help install install-mise install-tools install-deps install-node-deps install-go-deps test test-unit test-intg test-cp test-dp test-dp-linux cover fmt bpf-generate smoke-test infra-up infra-deps-up infra-down infra-deps-down db-migrate-dev db-migrate-deploy dev test-telemetry load-test
+.PHONY: help install install-mise install-tools install-deps install-node-deps install-go-deps test test-unit test-intg test-cp test-dp test-dp-linux cover fmt docs-check bpf-generate smoke-test infra-up infra-deps-up infra-down infra-deps-down db-migrate-dev db-migrate-deploy dev test-telemetry load-test
 
 help:
-	@printf '%s\n' "MeterGate targets: install install-mise install-tools install-deps install-node-deps install-go-deps test test-unit test-intg test-cp test-dp test-dp-linux cover fmt bpf-generate smoke-test infra-up infra-deps-up infra-down infra-deps-down db-migrate-dev db-migrate-deploy dev load-test"
+	@printf '%s\n' "MeterGate targets: install install-mise install-tools install-deps install-node-deps install-go-deps test test-unit test-intg test-cp test-dp test-dp-linux cover fmt docs-check bpf-generate smoke-test infra-up infra-deps-up infra-down infra-deps-down db-migrate-dev db-migrate-deploy dev load-test"
 
 # ---- Dependency installation --------------------------------------------------
 # `make install` sets up a fresh machine: mise CLI -> pinned runtimes (.mise.toml) -> language deps.
@@ -73,7 +73,7 @@ db-migrate-deploy:
 	DATABASE_URL=postgresql://metergate:metergate@localhost:5432/metergate?schema=public $(MISE_EXEC)npx prisma migrate deploy
 
 # Includes the Data Plane's Linux run in Docker; SKIP_LINUX=1 leaves it out.
-test: smoke-test test-cp test-dp $(if $(filter 1,$(SKIP_LINUX)),,test-dp-linux)
+test: docs-check smoke-test test-cp test-dp $(if $(filter 1,$(SKIP_LINUX)),,test-dp-linux)
 
 test-cp-unit:
 	@echo "Running Control Plane unit tests..."
@@ -122,6 +122,12 @@ test-dp-linux: infra-deps-up
 fmt:
 	cd src/dataplane && $(MISE_EXEC)make fmt
 	$(MISE_EXEC)gofmt -l -w scripts
+
+# Relative links and #anchors in the repo's Markdown must resolve. GOWORK=off: the checker is its
+# own module, outside a local go.work.
+docs-check:
+	cd scripts/docs-check && GOWORK=off $(MISE_EXEC)go vet ./... && GOWORK=off $(MISE_EXEC)go test ./... \
+		&& GOWORK=off $(MISE_EXEC)go run . -root ../..
 
 # Coverage gate on this OS: engine, overload, policy and shield each >= 85%.
 cover: infra-deps-up

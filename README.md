@@ -119,11 +119,12 @@ Then open Grafana at [localhost:3001](http://localhost:3001) (admin/admin) or Sw
 | `make install` | Pinned mise, Go and Node.js, then npm and Go modules |
 | `make infra-up` / `make infra-down` | Start the whole stack in Docker (`BUILD=1` rebuilds the images) / stop it |
 | `make dev` | Dependencies in Docker, both planes as native processes (`OVERRIDE=1` frees ports 3000 and 8080) |
-| `make test` | Smoke tests, both planes' unit and integration tests, then the Data Plane's Linux run |
+| `make test` | Docs link check, smoke tests, both planes' unit and integration tests, then the Data Plane's Linux run |
 | `SKIP_LINUX=1 make test` | The same without the Linux run |
 | `make test-dp-linux` | Data Plane tests on a Linux kernel in Docker: io_uring, epoll, XDP, coverage |
 | `make cover` | Coverage gate on this OS: 85% for engine, overload, policy and shield |
 | `make fmt` | gofmt all Go code |
+| `make docs-check` | Fail on a broken relative link or `#anchor` in the Markdown |
 | `make load-test` | Sustained load with an SLO report; `CHAOS=true` and `UPSTREAM_WAIT=200ms` are the two scenarios |
 | `make bpf-generate` | Rebuild the XDP object and its Go bindings |
 
@@ -182,7 +183,7 @@ src/controlplane/   NestJS Control Plane
 src/dataplane/      Go Data Plane (its own go.mod)
 prisma/             schema, migrations, seed script
 infra/              compose files, metergate.yml, Prometheus, Grafana
-scripts/            dev.sh, the load test
+scripts/            dev.sh, the load test, the docs link checker
 tests/              Control Plane unit and integration tests, the smoke test
 docs/               guides and the todo list
 seed.json           demo tenants and their API keys
