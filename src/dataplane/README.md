@@ -37,6 +37,10 @@ Plans, routes, the upstream and cache TTLs come from `infra/metergate.yml` (shar
 | `OVERLOAD_MIN_INFLIGHT`, `OVERLOAD_LATENCY_TOLERANCE` | `8`, `2` | Limit floor; latency multiple that counts as congestion |
 | `REDIS_POOL_SIZE`, `REDIS_MIN_IDLE_CONNS` | `10 × GOMAXPROCS`, half the pool | [Warm Redis pool](#pre-warmed-redis-connection-pool) |
 
+### GC Settings
+
+The image sets `GOGC=800` and `GOMEMLIMIT=1000MiB`. With `GOGC=800` a collection starts when the heap reaches 9× the live heap (the default, 100, means 2×), so the GC runs far less often; the soft memory limit makes it work harder as the process nears 1000MiB. The request path allocates almost nothing, so most of what it collects comes from background work (the aggregator, `/metrics` scrapes). Compose sets a CPU limit but no memory limit. Under a container memory limit below about 1GB, lower `GOMEMLIMIT` to match, or the kernel can kill the container before the GC reacts. Native `make dev` runs with Go's defaults.
+
 ## I/O Engines: Own Event Loops, Thread-per-Core
 
 The traffic path runs on MeterGate's own loops, selected by `IO_ENGINE` (`auto`, `io_uring`, `epoll`, `kqueue`). `auto` on Linux tries io_uring, then epoll; macOS has kqueue only. Every engine drives the same per-connection state machine (`internal/engine/conn.go`), which does no I/O itself.
@@ -103,7 +107,7 @@ To show what the zero-allocation hot path buys, any request can opt out of it wi
 
 | | Allocations / request | Gateway overhead p99 |
 |---|---|---|
-| Normal | 0.003–0.008 (in-process test, Linux io_uring/epoll) · 0.22 at 4000 req/s in Prometheus, mostly background work | 145µs |
+| Normal | 0.003–0.011 (in-process test, Linux io_uring/epoll) · 0.22 at 4000 req/s in Prometheus, mostly background work | 145µs |
 | Chaos header | ≈ 2.0 · 2.25 | 219µs |
 
 (Compose, io_uring, 2 CPUs, 4000 req/s from the macOS host.) The extra garbage also shows up as GC-driven latency: during a chaos run the overload limiter ([load shedding](#adaptive-load-shedding-aimd)) saw the latency inflation and lowered its limit from 256 to 43.
