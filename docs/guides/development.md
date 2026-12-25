@@ -1,10 +1,10 @@
 # Development
 
-MeterGate uses `.mise.toml` to strictly lock development tooling versions. Ensure you have `mise` installed, then run `mise install` to provision Go 1.27.1 and Node.js.
+MeterGate uses `.mise.toml` to strictly lock development tooling versions. `make install` sets up a fresh machine: it installs the pinned `mise` CLI if it's missing (into `~/.local/bin`), then Go 1.27.1 and Node.js 20.11.0, then the npm and Go modules. Docker (Colima or Docker Desktop) is the only other requirement.
 
 ## Deterministic Development Environment (`mise`)
 
-To guarantee environment reproducibility, we use `mise` to lock Node.js and Go compiler versions in `.mise.toml`. The `Makefile` dynamically injects `mise x --` into all build/test commands. This is a principal-level safeguard: it ensures developers inherently use the correct runtimes if `mise` is installed, while gracefully degrading to global tooling if it is not, avoiding hard vendor lock-in.
+To guarantee environment reproducibility, we use `mise` to lock Node.js and Go compiler versions in `.mise.toml`. The `Makefile` prefixes build and test commands with `mise x --`, and `scripts/dev.sh` and `tests/smoke/smoke.sh` load `mise env`, so they use the pinned runtimes even in a shell where `mise` isn't activated. Without `mise` they fall back to whatever Go and Node are on the `PATH`.
 
 ## Starting the Stack
 
@@ -26,17 +26,17 @@ Run several Control Planes and Data Planes to test distributed behaviour (e.g. r
 # Boot 3 Control Planes and 3 Data Planes via Docker Compose
 CP_REPLICAS=3 DP_REPLICAS=3 make infra-up
 
-# Run the Blackbox Smoke Test suite against a native 3x3 cluster
+# Run the blackbox smoke test against 3 native Control Planes and 3 native Data Planes
 CP_REPLICAS=3 DP_REPLICAS=3 make smoke-test
 ```
-*Note: In Docker, ports are mapped dynamically (e.g. 8080-8085). In Native (`smoke-test`), the script dynamically increments and tests all individual host ports.*
+*Note: In Docker, replicas get host ports from a range (proxy 8080-8085, metrics 6060-6065, Control Plane 3000-3005). The smoke test runs native processes on fixed ports instead (Control Plane 3100+, proxy 8180+, metrics 6160+) and checks each one.*
 
-All replicas share the single Redis from `infra/docker-compose.infra.yml`. Redis Cluster mode is on the todo list.
+All replicas share the single Redis from `infra/docker-compose.infra.yml`. Redis Cluster mode is on the [todo list](../todo.md).
 
 ## Native Development Workflow
 
 ```bash
-# Boots only Redis & Postgres in Docker, and runs the Go and NestJS services natively
+# Boots the dependencies in Docker (Postgres, Redis, whoami, Prometheus, Grafana) and runs both planes natively
 make dev
 
 # If you have zombie processes holding ports 3000 or 8080, you can forcefully kill them:

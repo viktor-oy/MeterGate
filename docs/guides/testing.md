@@ -11,18 +11,25 @@ SKIP_LINUX=1 make test
 
 # Data Plane on Linux from any host: io_uring, epoll, XDP, pinning, the seccomp fallback, coverage
 make test-dp-linux
-```
-
-`make test-dp-linux` runs the suite in a privileged `golang` container. On macOS that container gets the kernel of Docker's Linux VM (Colima or Docker Desktop), so io_uring and XDP are tested against a real Linux kernel. Plain `go test` on macOS uses kqueue and skips the XDP tests.
-
-```bash
 
 # Coverage gate on this OS (engine, overload, policy, shield >= 85%)
 make cover
 
-# gofmt all Go code; make test fails while any file is unformatted
+# gofmt all Go code; make test fails while any Data Plane file is unformatted
 make fmt
 ```
+
+`make test-dp-linux` runs the suite in a privileged `golang` container. On macOS that container gets the kernel of Docker's Linux VM (Colima or Docker Desktop), so io_uring and XDP are tested against a real Linux kernel. Plain `go test` on macOS uses kqueue and skips the XDP tests.
+
+## What `make test` Runs
+
+1. **Smoke test** (`tests/smoke/smoke.sh`): builds both planes, runs them as native processes against the Docker dependencies, and checks both health endpoints, `/metrics`, that an empty GraphQL request gets a 400, and that the seeded tenant and key are in the database. It sends no traffic through the proxy; the integration suites do.
+2. **Control Plane:** Jest unit tests (`tests/unit`), then integration tests (`tests/integration`) against PostgreSQL and Redis.
+3. **Data Plane unit:** a gofmt check, `go test -short ./...`, then the [escape-analysis gate](#escape-analysis-gate-on-go-125).
+4. **Data Plane integration:** the [in-process suite](#in-process-integration-testing) on this OS's engines.
+5. **Linux run:** `make test-dp-linux`, left out with `SKIP_LINUX=1`.
+
+Each step that needs them starts the Docker dependencies first (`make infra-deps-up`).
 
 ## In-Process Integration Testing
 

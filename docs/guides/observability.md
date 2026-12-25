@@ -2,12 +2,15 @@
 
 ## Observability Philosophy
 
-All structured logs are written exclusively to stdout in JSON format. There is no OpenTelemetry SDK, file-based logging, or external tracing infrastructure. This decision keeps the Control Plane dependency-free and aligns with twelve-factor app principles where log routing is the responsibility of the execution environment (Docker, Kubernetes).
+Logs go to stdout and nowhere else: no log files, no tracing, no log shipper. Routing them is the execution environment's job (Docker, Kubernetes), as in a twelve-factor app. The Data Plane writes structured JSON with `slog`; the Control Plane uses Nest's default logger, which writes plain text.
+
+Only the Data Plane exports metrics. The Control Plane has none yet (compose publishes its port 9464, but nothing listens there).
 
 ## Endpoints
 
 - **Prometheus Metrics:** [http://localhost:6060/metrics](http://localhost:6060/metrics) (Exposed by the Go Data Plane)
 - **Go pprof Profiling:** [http://localhost:6060/debug/pprof](http://localhost:6060/debug/pprof) (Exposed by the Go Data Plane)
+- **Probes:** [http://localhost:6060/health](http://localhost:6060/health) (liveness) and [http://localhost:6060/ready](http://localhost:6060/ready) (readiness, pings Redis); see [fail-fast boot](architecture.md#crash-only--fail-fast-data-plane-boot)
 - **Grafana Dashboard:** [http://localhost:3001](http://localhost:3001) (Default Credentials: admin / admin). Four panels, each backing one claim; see [the dashboard](#dashboard-four-panels-each-backing-one-claim).
 
 To populate the Grafana dashboard with traffic, run the simple load generator:

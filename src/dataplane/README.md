@@ -2,6 +2,41 @@
 
 The Go reverse proxy and quota enforcement engine. How it fits with the Control Plane and Redis is in [architecture](../../docs/guides/architecture.md).
 
+## Code Layout
+
+```text
+cmd/dataplane/        main: JSON logger, app.New(), Run until SIGINT/SIGTERM
+internal/app/         bootstrap: env + config, wiring, the :6060 server (/health, /ready, /metrics, pprof)
+internal/engine/      event loops (io_uring, epoll, kqueue), connection state machine, HTTP framing
+internal/policy/      key lookup, route match, sliding-window limiter, the 100ms aggregator
+internal/cache/       sharded L1 cache of API keys, singleflight on a miss
+internal/overload/    AIMD concurrency limiter
+internal/shield/      401 detector and the XDP program (bpf/xdp_shield.c + bpf2go bindings)
+internal/config/      metergate.yml loader, Redis client and its warm pool
+internal/telemetry/   Prometheus metrics, slog setup
+integration_test.go   in-process suite, run once per engine the OS has
+```
+
+## Configuration
+
+Plans, routes, the upstream and cache TTLs come from `infra/metergate.yml` (shared with the Control Plane). Everything else is an environment variable, checked at boot: a bad value stops startup ([fail-fast boot](../../docs/guides/architecture.md#crash-only--fail-fast-data-plane-boot)).
+
+| Env var | Default | Meaning |
+|---|---|---|
+| `METERGATE_CONFIG_PATH` | `/app/config/metergate.yml` | The shared config file |
+| `METERGATE_KEY_HASH_SECRET` | required | Secret in the API key hash; must match the Control Plane's |
+| `REDIS_HOST` | required | `host:port`; several, comma-separated, make a cluster client |
+| `METERGATE_PORT` | `server.port` from the config, else `8080` | Proxy port. The config's `server.port` is the Control Plane's 3000, so compose and `make dev` set 8080 |
+| `METERGATE_METRICS_PORT` | `6060` | Diagnostics port: probes, metrics, pprof |
+| `METERGATE_UPSTREAM_URL` | `proxy.upstreamUrl` from the config | `http://host[:port]` only |
+| `IO_ENGINE` | `auto` | `auto`, `io_uring`, `epoll` or `kqueue` ([I/O engines](#io-engines-own-event-loops-thread-per-core)) |
+| `IO_PIN_CPUS` | `false` | Pin each loop thread to one CPU (Linux) |
+| `SHIELD_IFACE` | off | Interface for the [XDP shield](#xdp-shield-repeat-401-offenders-dropped-in-the-kernel) |
+| `SHIELD_401_THRESHOLD`, `SHIELD_401_WINDOW`, `SHIELD_BLOCK_FOR` | `20`, `10s`, `1m` | When a client gets blocked, and for how long |
+| `OVERLOAD_MAX_INFLIGHT` | off | Turns on [load shedding](#adaptive-load-shedding-aimd); also the starting limit |
+| `OVERLOAD_MIN_INFLIGHT`, `OVERLOAD_LATENCY_TOLERANCE` | `8`, `2` | Limit floor; latency multiple that counts as congestion |
+| `REDIS_POOL_SIZE`, `REDIS_MIN_IDLE_CONNS` | `10 × GOMAXPROCS`, half the pool | [Warm Redis pool](#pre-warmed-redis-connection-pool) |
+
 ## I/O Engines: Own Event Loops, Thread-per-Core
 
 The traffic path runs on MeterGate's own loops, selected by `IO_ENGINE` (`auto`, `io_uring`, `epoll`, `kqueue`). `auto` on Linux tries io_uring, then epoll; macOS has kqueue only. Every engine drives the same per-connection state machine (`internal/engine/conn.go`), which does no I/O itself.
@@ -20,7 +55,7 @@ The traffic path runs on MeterGate's own loops, selected by `IO_ENGINE` (`auto`,
 
 **Drain.** On shutdown each loop closes its listener and its idle upstream connections, lets in-flight requests finish with `Connection: close`, and exits when no connections remain or the 10s grace period ends.
 
-Left out on purpose (see `docs/todo.md`): edge-triggered epoll, `EPOLLEXCLUSIVE`, busy polling, a timing wheel, `TCP_DEFER_ACCEPT`/TCP Fast Open, `splice`/`writev`, `SO_ATTACH_REUSEPORT_EBPF`, registered files, SQPOLL, linked timeouts, `SEND_ZC`.
+Left out on purpose (see [docs/todo.md](../../docs/todo.md)): edge-triggered epoll, `EPOLLEXCLUSIVE`, busy polling, a timing wheel, `TCP_DEFER_ACCEPT`/TCP Fast Open, `splice`/`writev`, `SO_ATTACH_REUSEPORT_EBPF`, registered files, SQPOLL, linked timeouts, `SEND_ZC`.
 
 ## HTTP Scope
 
@@ -58,9 +93,9 @@ Redis is off the request path ([two-tier aggregation](../../docs/guides/architec
 | `REDIS_POOL_SIZE` | `10 × GOMAXPROCS` (go-redis default) | Max connections per Redis node |
 | `REDIS_MIN_IDLE_CONNS` | `REDIS_POOL_SIZE / 2` | Warm floor, pre-dialled at boot and topped up on every checkout (`0` disables) |
 
-- **Boot:** `InitRedisClient` waits up to 2s for the floor to be dialled before the Data Plane serves, and logs `Redis connection pool warmed`. In cluster mode, per-node pools appear as slots are discovered, so the floor may only be partly reached at boot; that is logged, not fatal.
+- **Boot:** `InitRedisClient` waits up to 2s for the floor to be dialled before the Data Plane serves, and logs `Redis connection pool warmed`. With several comma-separated addresses in `REDIS_HOST`, go-redis builds a cluster client whose per-node pools appear as slots are discovered, so the floor may only be partly reached at boot; that is logged, not fatal.
 - **`ConnMaxIdleTime = -1` whenever the floor is enabled.** go-redis otherwise drops connections idle for 30 minutes, and does so lazily at checkout, so the first burst after a quiet period would discard the warm floor and dial inline anyway. Dead sockets are still caught by go-redis's checkout health check and by TCP keepalive.
-- **Cost:** one socket per connection on each side and one Redis client slot each (Redis `maxclients` defaults to 10,000), multiplied by Data Plane replicas and Redis cluster nodes. A Redis server `timeout`, or a load balancer that closes idle connections, causes background reconnects, not request-path dials.
+- **Cost:** one socket per connection on each side and one Redis client slot each (Redis `maxclients` defaults to 10,000), multiplied by Data Plane replicas and Redis nodes. A Redis server `timeout`, or a load balancer that closes idle connections, causes background reconnects, not request-path dials.
 
 ## Chaos Engineering: Zero-Allocation vs Heap Buffers
 
