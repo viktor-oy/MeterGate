@@ -6,3 +6,6 @@ datasources:
     url: http://prometheus:9090
     access: proxy
     isDefault: true
+    jsonData:
+      # Prometheus scrapes every 5s; without this Grafana assumes 15s and $__rate_interval becomes 60s.
+      timeInterval: 5s

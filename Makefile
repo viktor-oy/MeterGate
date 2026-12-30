@@ -7,6 +7,11 @@ MISE_EXEC ?= $(if $(MISE),$(MISE) x -- ,)
 MISE_VERSION ?= v2026.10.2
 
 # CP_REPLICAS / DP_REPLICAS (env) scale the planes; every replica shares the one Redis.
+# One replica gets the fixed host ports the docs use. Scaled out, replicas share a range, which Docker
+# hands out in turn (not from the start), so check `docker ps`.
+export CP_HOST_PORTS ?= $(if $(filter-out 1,$(CP_REPLICAS)),3000-3005,3000)
+export DP_HOST_PORTS ?= $(if $(filter-out 1,$(DP_REPLICAS)),8080-8085,8080)
+export DP_METRICS_HOST_PORTS ?= $(if $(filter-out 1,$(DP_REPLICAS)),6060-6065,6060)
 DEPS_TARGETS := postgres redis upstream prometheus grafana
 COMPOSE_ARGS := -f infra/docker-compose.infra.yml -f infra/docker-compose.common.yml
 

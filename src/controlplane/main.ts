@@ -5,6 +5,7 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { json } from 'express';
 import { AppModule } from './app.module';
 import { MeterGateConfigService } from './config/metergate-config.service';
+import { logLevels } from './config/log-level';
 import { Logger } from '@nestjs/common';
 
 type JsonResponse = {
@@ -16,7 +17,7 @@ type HttpAdapterWithGet = {
 };
 
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.create(AppModule, { bufferLogs: true });
+  const app = await NestFactory.create(AppModule, { bufferLogs: true, logger: logLevels(process.env.LOG_LEVEL) });
   const config = app.get(MeterGateConfigService);
   const logger = new Logger('Bootstrap');
   app.useGlobalPipes(new ValidationPipe({ whitelist: true }));

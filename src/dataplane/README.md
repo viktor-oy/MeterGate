@@ -26,8 +26,9 @@ Plans, routes, the upstream and the key cache TTL come from `infra/metergate.yml
 | `METERGATE_CONFIG_PATH` | `/app/config/metergate.yml` | The shared config file |
 | `METERGATE_KEY_HASH_SECRET` | required | Secret in the API key hash; must match the Control Plane's |
 | `REDIS_HOST` | required | `host:port`; several, comma-separated, make a cluster client |
-| `METERGATE_PORT` | `server.port` from the config, else `8080` | Proxy port. The config's `server.port` is the Control Plane's 3000, so compose and `make dev` set 8080 |
+| `METERGATE_PORT` | `8080` | Proxy port. `server.port` in the config is the Control Plane's, so the Data Plane ignores it |
 | `METERGATE_METRICS_PORT` | `6060` | Diagnostics port: probes, metrics, pprof |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` for the JSON logs |
 | `METERGATE_UPSTREAM_URL` | `proxy.upstreamUrl` from the config | `http://host[:port]` only |
 | `METERGATE_L1_API_KEY_TTL_SECONDS` | `cache.l1.apiKeyTtlSeconds` (30) | How long a resolved key is trusted before it's re-read from Redis; at least 1. [Tuning and warnings](../../docs/guides/architecture.md#tuning-the-api-key-caches) |
 | `IO_ENGINE` | `auto` | `auto`, `io_uring`, `epoll` or `kqueue` ([I/O engines](#io-engines-own-event-loops-thread-per-core)) |

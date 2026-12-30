@@ -2,9 +2,9 @@
 
 ## Observability Philosophy
 
-Logs go to stdout and nowhere else: no log files, no tracing, no log shipper. Routing them is the execution environment's job (Docker, Kubernetes), as in a twelve-factor app. The Data Plane writes structured JSON with `slog`; the Control Plane uses Nest's default logger, which writes plain text.
+Logs go to stdout and nowhere else: no log files, no tracing, no log shipper. Routing them is the execution environment's job (Docker, Kubernetes), as in a twelve-factor app. The Data Plane writes structured JSON with `slog`; the Control Plane uses Nest's default logger, which writes plain text. `LOG_LEVEL` (`debug`, `info`, `warn` or `error`; default `info`) sets the threshold for both, and compose passes it through from your shell (`LOG_LEVEL=debug make infra-up`). An unknown value stops either plane at startup.
 
-Only the Data Plane exports metrics. The Control Plane has none yet (compose publishes its port 9464, but nothing listens there).
+Only the Data Plane exports metrics. The Control Plane has none yet.
 
 ## Endpoints
 

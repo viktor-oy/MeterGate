@@ -28,6 +28,7 @@ The NestJS management API and the source of truth for tenants and API keys. How 
 | `REDIS_CLUSTER_MODE` | `false` | `true` forces the cluster client with a single URL |
 | `METERGATE_L2_API_KEY_TTL_SECONDS` | `cache.l2.apiKeyTtlSeconds` (30) | Expiry of the key entries the sync writes to Redis; must be above the 10s sync interval. [Tuning and warnings](../../docs/guides/architecture.md#tuning-the-api-key-caches) |
 | `NODE_ENV` | none | `production` turns off Swagger and the GraphQL playground |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`; an unknown value stops startup |
 
 ## Dual-Protocol Control Plane API
 

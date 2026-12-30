@@ -37,16 +37,14 @@ func TestUpstreamAddr(t *testing.T) {
 
 func TestPort(t *testing.T) {
 	cases := []struct {
-		env        string
-		set        bool
-		configured int
-		want       int
-		wantErr    bool
+		env     string
+		set     bool
+		want    int
+		wantErr bool
 	}{
-		{set: false, configured: 0, want: 8080},
-		{set: false, configured: 3000, want: 3000},
-		{set: true, env: "", configured: 3000, want: 3000},
-		{set: true, env: "0", configured: 3000, want: 0},
+		{set: false, want: 8080},
+		{set: true, env: "", want: 8080},
+		{set: true, env: "0", want: 0},
 		{set: true, env: "9090", want: 9090},
 		{set: true, env: "65536", wantErr: true},
 		{set: true, env: "-1", wantErr: true},
@@ -56,9 +54,9 @@ func TestPort(t *testing.T) {
 		if tc.set {
 			t.Setenv("TEST_PORT", tc.env)
 		}
-		got, err := port("TEST_PORT", tc.configured, 8080)
+		got, err := port("TEST_PORT", 8080)
 		if tc.wantErr != (err != nil) || (!tc.wantErr && got != tc.want) {
-			t.Errorf("env %q (set %v), configured %d: got %d, %v; want %d", tc.env, tc.set, tc.configured, got, err, tc.want)
+			t.Errorf("env %q (set %v): got %d, %v; want %d", tc.env, tc.set, got, err, tc.want)
 		}
 	}
 }

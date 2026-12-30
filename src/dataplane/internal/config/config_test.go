@@ -35,7 +35,6 @@ protectedRoutes:
   - id: api
     method: GET
     pathPrefix: /api
-    upstreamPath: /api
     planGroup: api
 `
 	err := os.WriteFile(yamlPath, []byte(yamlContent), 0644)
@@ -44,7 +43,6 @@ protectedRoutes:
 	cfg, err := config.LoadConfig(yamlPath)
 	assert.NoError(t, err)
 	assert.NotNil(t, cfg)
-	assert.Equal(t, 8080, cfg.Server.Port)
 	assert.Equal(t, "x-api-key", cfg.Server.ApiKeyHeader)
 
 	assert.Len(t, cfg.Plans, 1)

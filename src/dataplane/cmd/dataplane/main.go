@@ -12,7 +12,12 @@ import (
 )
 
 func main() {
-	telemetry.InitLogger(slog.LevelInfo)
+	level, err := telemetry.ParseLevel(os.Getenv("LOG_LEVEL"))
+	telemetry.InitLogger(level)
+	if err != nil {
+		slog.Error("Fail-fast startup error", "error", err)
+		os.Exit(1)
+	}
 
 	a, err := app.New()
 	if err != nil {

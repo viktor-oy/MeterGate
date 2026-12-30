@@ -18,6 +18,5 @@ COPY prisma prisma
 COPY infra infra
 COPY --from=deps /app/node_modules node_modules
 COPY --from=build /app/dist dist
-RUN mkdir -p /app/otel-output
 EXPOSE 3000
 CMD ["node", "dist/src/controlplane/main.js"]

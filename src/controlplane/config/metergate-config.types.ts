@@ -11,11 +11,7 @@ export type MeterGateConfig = {
   };
   cache: {
     l1: {
-      maxItems: number;
-      routeTtlSeconds: number;
       apiKeyTtlSeconds: number;
-      tenantPlanTtlSeconds: number;
-      configTtlSeconds: number;
     };
     l2: {
       apiKeyTtlSeconds: number;
@@ -26,7 +22,6 @@ export type MeterGateConfig = {
     id: string;
     method: string;
     pathPrefix: string;
-    upstreamPath: string;
     planGroup: string;
   }>;
   plans: Record<

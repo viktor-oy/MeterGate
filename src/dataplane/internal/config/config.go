@@ -23,8 +23,8 @@ type MeterGateConfig struct {
 	Plans           map[string]Plan `yaml:"plans"`
 }
 
+// ServerConfig holds what the Data Plane reads from server; server.port is the Control Plane's.
 type ServerConfig struct {
-	Port         int    `yaml:"port"`
 	ApiKeyHeader string `yaml:"apiKeyHeader"`
 }
 
@@ -33,30 +33,20 @@ type ProxyConfig struct {
 	UpstreamTimeoutMs int    `yaml:"upstreamTimeoutMs"`
 }
 
+// CacheConfig holds the Data Plane's cache settings; cache.l2 is the Control Plane's.
 type CacheConfig struct {
 	L1 L1CacheConfig `yaml:"l1"`
-	L2 L2CacheConfig `yaml:"l2"`
 }
 
 type L1CacheConfig struct {
-	MaxItems             int `yaml:"maxItems"`
-	RouteTtlSeconds      int `yaml:"routeTtlSeconds"`
-	ApiKeyTtlSeconds     int `yaml:"apiKeyTtlSeconds"`
-	TenantPlanTtlSeconds int `yaml:"tenantPlanTtlSeconds"`
-	ConfigTtlSeconds     int `yaml:"configTtlSeconds"`
-}
-
-type L2CacheConfig struct {
-	ApiKeyTtlSeconds     int `yaml:"apiKeyTtlSeconds"`
-	TenantPlanTtlSeconds int `yaml:"tenantPlanTtlSeconds"`
+	ApiKeyTtlSeconds int `yaml:"apiKeyTtlSeconds"`
 }
 
 type RouteConfig struct {
-	ID           string `yaml:"id"`
-	Method       string `yaml:"method"`
-	PathPrefix   string `yaml:"pathPrefix"`
-	UpstreamPath string `yaml:"upstreamPath"`
-	PlanGroup    string `yaml:"planGroup"`
+	ID         string `yaml:"id"`
+	Method     string `yaml:"method"`
+	PathPrefix string `yaml:"pathPrefix"`
+	PlanGroup  string `yaml:"planGroup"`
 }
 
 type Plan struct {
@@ -117,11 +107,11 @@ func LoadConfig(path string) (*MeterGateConfig, error) {
 
 // RedisPoolConfig sizes the go-redis connection pool.
 //
-// The rate-limit hot path issues one synchronous INCR per allowed request, so a request that has to
-// dial a new TCP connection pays the full handshake on its critical path. A burst of 50 concurrent
-// INCRs on a cold pool measured p99 ≈ 43ms locally vs ≈ 2ms on a warm one. A warm floor of idle
-// connections (pre-dialled at boot, topped up on every checkout) removes that cost, exactly like a
-// database connection pool's minimum size.
+// Redis is off the request path, but the aggregator's round trip every 100ms and the L1-miss key
+// lookups still need connections quickly, and on a cold pool they pay the TCP handshake: 50
+// concurrent commands measured p99 ≈ 43ms cold vs ≈ 2ms warm. A warm floor of idle connections
+// (pre-dialled at boot, topped up on every checkout) removes that cost, like a database pool's
+// minimum size.
 type RedisPoolConfig struct {
 	PoolSize     int // max connections per Redis node (go-redis default: 10 × GOMAXPROCS)
 	MinIdleConns int // warm floor kept open and pre-dialled at boot

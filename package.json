@@ -20,8 +20,7 @@
     "typecheck": "tsc --noEmit",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate deploy",
-    "prisma:seed": "tsx prisma/seed.ts",
-    "smoke:proxy": "bash scripts/smoke-proxy.sh"
+    "prisma:seed": "tsx prisma/seed.ts"
   },
   "dependencies": {
     "@apollo/server": "^4.11.3",
@@ -32,7 +31,6 @@
     "@nestjs/platform-express": "11.1.9",
     "@nestjs/schedule": "^6.0.1",
     "@nestjs/swagger": "11.2.3",
-    "@opentelemetry/sdk-trace-node": "2.1.0",
     "@prisma/client": "6.19.0",
     "class-transformer": "0.5.1",
     "class-validator": "0.14.2",

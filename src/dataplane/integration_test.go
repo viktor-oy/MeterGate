@@ -57,11 +57,10 @@ proxy:
   upstreamUrl: %s
   upstreamTimeoutMs: %d
 cache:
-  l1: {maxItems: 1000, routeTtlSeconds: 300, apiKeyTtlSeconds: 30, tenantPlanTtlSeconds: 60, configTtlSeconds: 300}
-  l2: {apiKeyTtlSeconds: 30, tenantPlanTtlSeconds: 60}
+  l1: {apiKeyTtlSeconds: 30}
 protectedRoutes:
-  - {id: graphql, method: POST, pathPrefix: /graphql, upstreamPath: /graphql, planGroup: api}
-  - {id: data, method: GET, pathPrefix: /, upstreamPath: /, planGroup: api}
+  - {id: graphql, method: POST, pathPrefix: /graphql, planGroup: api}
+  - {id: data, method: GET, pathPrefix: /, planGroup: api}
 plans:
   bench:
     displayName: Bench

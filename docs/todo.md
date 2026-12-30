@@ -8,6 +8,7 @@
 - necessary src/controlplane/observability?
 - Rewrite NestJS Intg tests as true binary blackbox tests (start service via CLI instead of using NestJS testing module)
 - add e2e tests
+- Lint: `npm run lint` fails with 54 errors, so nothing runs it, though AGENTS.md lists eslint as strict tooling. 53 are in the Control Plane tests (`no-unsafe-*` and `no-explicit-any` from `as any` mocks and untyped supertest bodies; mostly `tests/unit/cache-sync.spec.ts` and the integration specs); 1 is the empty `SyncModule`, which nothing imports. Fix them, then add `npm run lint` to `make test`.
 - Probabilistic Sampling: Let the Data Plane use probabilistic sampling (e.g. 1%) when building OTLP JSON telemetry batches.
 - Dynamic Plan Creation: Add API/GraphQL endpoints so admins can dynamically create/edit Tenant Plans at runtime (move away from static metergate.yml).
 - API Key Generation: Add API/GraphQL endpoints so clients can generate and revoke API keys dynamically.

@@ -99,11 +99,12 @@ func New() (*App, error) {
 		keyHeader = defaultKeyHeader
 	}
 
-	proxyPort, err := port("METERGATE_PORT", cfg.Server.Port, defaultProxyPort)
+	// Not server.port from the config: that is the Control Plane's.
+	proxyPort, err := port("METERGATE_PORT", defaultProxyPort)
 	if err != nil {
 		return nil, err
 	}
-	metricsPort, err := port("METERGATE_METRICS_PORT", 0, defaultMetricsPort)
+	metricsPort, err := port("METERGATE_METRICS_PORT", defaultMetricsPort)
 	if err != nil {
 		return nil, err
 	}
@@ -227,17 +228,14 @@ func upstreamAddr(raw string) (string, error) {
 	return net.JoinHostPort(u.Hostname(), p), nil
 }
 
-// port reads env, then the config value, then the default. An explicit 0 means "any free port".
-func port(env string, configured, def int) (int, error) {
+// port reads env, else the default. An explicit 0 means "any free port".
+func port(env string, def int) (int, error) {
 	if v, ok := os.LookupEnv(env); ok && v != "" {
 		p, err := strconv.Atoi(v)
 		if err != nil || p < 0 || p > 65535 {
 			return 0, fmt.Errorf("%s must be a port number, got %q", env, v)
 		}
 		return p, nil
-	}
-	if configured != 0 {
-		return configured, nil
 	}
 	return def, nil
 }

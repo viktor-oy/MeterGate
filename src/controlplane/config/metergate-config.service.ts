@@ -21,11 +21,7 @@ const configSchema = z.object({
   }),
   cache: z.object({
     l1: z.object({
-      maxItems: z.number().int().positive(),
-      routeTtlSeconds: z.number().int().positive(),
-      apiKeyTtlSeconds: z.number().int().positive(),
-      tenantPlanTtlSeconds: z.number().int().positive(),
-      configTtlSeconds: z.number().int().positive()
+      apiKeyTtlSeconds: z.number().int().positive()
     }),
     l2: z.object({
       apiKeyTtlSeconds: z.number().int().gt(CACHE_SYNC_INTERVAL_SECONDS, L2_TTL_RULE),
@@ -38,7 +34,6 @@ const configSchema = z.object({
         id: z.string().min(1),
         method: z.string().min(1),
         pathPrefix: z.string().startsWith('/'),
-        upstreamPath: z.string().startsWith('/'),
         planGroup: z.string().min(1)
       })
     )

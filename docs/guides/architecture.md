@@ -46,7 +46,7 @@ Each plan in `infra/metergate.yml` declares a `shardCount` (`free: 1`, `starter:
 
 ## Crash-Only / Fail-Fast Data Plane Boot
 
-The Go Data Plane follows a strict Fail-Fast philosophy at startup: an unreachable Redis, a missing `REDIS_HOST` or `METERGATE_KEY_HASH_SECRET`, an invalid setting (`IO_ENGINE`, `IO_PIN_CPUS`, `OVERLOAD_*`, `SHIELD_*`, `REDIS_POOL_SIZE`, ports, upstream URL, key cache TTL) or an XDP shield that cannot attach makes the process exit with a descriptive error. Orchestrators then restart or isolate it, rather than it serving traffic half-configured.
+The Go Data Plane follows a strict Fail-Fast philosophy at startup: an unreachable Redis, a missing `REDIS_HOST` or `METERGATE_KEY_HASH_SECRET`, an invalid setting (`LOG_LEVEL`, `IO_ENGINE`, `IO_PIN_CPUS`, `OVERLOAD_*`, `SHIELD_*`, `REDIS_POOL_SIZE`, ports, upstream URL, key cache TTL) or an XDP shield that cannot attach makes the process exit with a descriptive error. Orchestrators then restart or isolate it, rather than it serving traffic half-configured.
 
 At runtime the probes are split (both on the `:6060` port). `GET /health` (liveness) does not touch Redis: rate limiting keeps working through a Redis outage ([two-tier aggregation](#two-tier-quota-aggregation-redis-off-the-request-path)), so restarting the Data Plane would only hurt. `GET /ready` (readiness) pings Redis, since new keys and fresh global sums need it.
 

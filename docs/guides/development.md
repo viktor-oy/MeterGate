@@ -29,7 +29,7 @@ CP_REPLICAS=3 DP_REPLICAS=3 make infra-up
 # Run the blackbox smoke test against 3 native Control Planes and 3 native Data Planes
 CP_REPLICAS=3 DP_REPLICAS=3 make smoke-test
 ```
-*Note: In Docker, replicas get host ports from a range (proxy 8080-8085, metrics 6060-6065, Control Plane 3000-3005). The smoke test runs native processes on fixed ports instead (Control Plane 3100+, proxy 8180+, metrics 6160+) and checks each one.*
+*Note: In Docker, one replica gets fixed host ports (proxy 8080, metrics 6060, Control Plane 3000), and `infra-up` fails if one is taken. Above one replica, `make` switches that plane to a range (proxy 8080-8085, metrics 6060-6065, Control Plane 3000-3005). Docker hands range ports out in turn rather than from the start, so check `docker ps` for who got which. `CP_HOST_PORTS`, `DP_HOST_PORTS` and `DP_METRICS_HOST_PORTS` override either choice. The smoke test runs native processes on fixed ports instead (Control Plane 3100+, proxy 8180+, metrics 6160+) and checks each one.*
 
 All replicas share the single Redis from `infra/docker-compose.infra.yml`. Redis Cluster mode is on the [todo list](../todo.md).
 
