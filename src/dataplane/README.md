@@ -109,10 +109,10 @@ To show what the zero-allocation hot path buys, any request can opt out of it wi
 
 | | Allocations / request | Gateway overhead p99 |
 |---|---|---|
-| Normal | 0.003–0.011 (in-process test, Linux io_uring/epoll) · 0.22 at 4000 req/s in Prometheus, mostly background work | 145µs |
-| Chaos header | ≈ 2.0 · 2.25 | 219µs |
+| Normal | 0.003–0.011 (in-process test, Linux io_uring/epoll) · 0.22–0.35 at 4000 req/s in Prometheus, mostly background work | 145–190µs |
+| Chaos header | ≈ 2.0 · 2.25–2.40 | 209–236µs |
 
-(Compose, io_uring, 2 CPUs, 4000 req/s from the macOS host.) The extra garbage also shows up as GC-driven latency: during a chaos run the overload limiter ([load shedding](#adaptive-load-shedding-aimd)) saw the latency inflation and lowered its limit from 256 to 43.
+(Compose, io_uring, 2 CPUs, 4000 req/s from the macOS host; ranges across runs, last on 2026-12-30.) The extra garbage also shows up as GC-driven latency, and the chaos tail moves with GC pauses (a 3000 req/s run measured 902µs): during a chaos run the overload limiter ([load shedding](#adaptive-load-shedding-aimd)) saw the latency inflation and lowered its limit from 256 to 43.
 
 `make load-test CHAOS=true` sends the header on every request; no restart is needed, and an SLO breach does not fail the exit code (the breach is the point). `metergate_dataplane_info{io_engine="..."} 1` reports the running engine.
 

@@ -13,10 +13,7 @@ Only the Data Plane exports metrics. The Control Plane has none yet.
 - **Probes:** [http://localhost:6060/health](http://localhost:6060/health) (liveness) and [http://localhost:6060/ready](http://localhost:6060/ready) (readiness, pings Redis); see [fail-fast boot](architecture.md#crash-only--fail-fast-data-plane-boot)
 - **Grafana Dashboard:** [http://localhost:3001](http://localhost:3001) (Default Credentials: admin / admin). Four panels, each backing one claim; see [the dashboard](#dashboard-four-panels-each-backing-one-claim).
 
-To populate the Grafana dashboard with traffic, run the simple load generator:
-```bash
-make test-telemetry
-```
+To put a little traffic on the dashboard, run `make test-telemetry`. To move every panel, run the [load test](../../README.md#load-testing) scenarios; the [README](../../README.md#benchmarks) shows the dashboard during three of them.
 
 ## Latency Histogram Resolution
 

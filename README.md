@@ -2,7 +2,7 @@
 
 An API gateway that meters requests and enforces per-tenant rate limits, with Redis kept off the request path and about zero heap allocations per request.
 
-[Quickstart](#quickstart) · [Architecture](docs/guides/architecture.md) · [Data Plane](src/dataplane/README.md) · [Documentation](#documentation) · [Benchmarking](docs/guides/benchmarking.md)
+[Quickstart](#quickstart) · [Architecture](docs/guides/architecture.md) · [Data Plane](src/dataplane/README.md) · [Benchmarks](#benchmarks) · [Documentation](#documentation)
 
 MeterGate splits management from traffic. A NestJS **Control Plane** keeps tenants and API keys in PostgreSQL and publishes them to Redis. A Go **Data Plane** proxies traffic on its own event loops (io_uring, epoll or kqueue), checks each key and rate limit from memory, and merges its counts with the other replicas' through Redis every 100ms.
 
@@ -55,17 +55,21 @@ graph TB
 - **Adaptive load shedding.** An AIMD concurrency limit answers 503 early when the upstream slows down, before any quota is spent. [More](src/dataplane/README.md#adaptive-load-shedding-aimd)
 - **Crash-only boot, split probes.** A bad setting or an unreachable Redis stops startup; liveness doesn't depend on Redis, readiness does. [More](docs/guides/architecture.md#crash-only--fail-fast-data-plane-boot)
 
-## Numbers
+## Benchmarks
 
-Measured locally: Docker Compose on Colima, Data Plane on io_uring with 2 CPUs, load from the macOS host.
+Measured locally: Docker Compose on Colima, Data Plane on io_uring with 2 CPUs, load from the macOS host. Last re-run 2026-12-30.
 
 | Measure | Result |
 |---|---|
 | Heap allocations per request | ≈ 0.01 (in-process test, io_uring and epoll; it fails at 0.2). ≈ 2.0 with the chaos header that turns pooling off |
-| Gateway overhead p99 at 4000 req/s | 145µs; 219µs with the chaos header |
+| Gateway overhead p99 at 4000 req/s | 145–190µs across runs; 209–236µs with the chaos header |
 | Overload: 1000 req/s at an upstream that takes 200ms | 12,921 of 14,877 requests shed with a 503; 2xx p99 209ms, so nothing queued beyond the upstream's own 200ms |
 
-How they were measured: [chaos engineering](src/dataplane/README.md#chaos-engineering-zero-allocation-vs-heap-buffers), [load shedding](src/dataplane/README.md#adaptive-load-shedding-aimd), [benchmarking](docs/guides/benchmarking.md).
+![Grafana dashboard during three load-test runs: normal, chaos header, slow upstream](docs/images/grafana-dashboard.png)
+
+*Three [load-test](#load-testing) runs, left to right: 4000 req/s while a container sends bad keys; 4000 req/s with the chaos header; 1000 req/s at an upstream that takes 200ms. **Latency:** MeterGate's p99 overhead stays around 100–200µs, under the Go scheduler's own p99 (about 1ms), until the chaos header's garbage drives GC pauses to about 10ms and takes it up with them. **Allocations:** about 0.5 per request under load (scrapes and the aggregator included), about 2.5 with the chaos header; in the third run the load test polls `/metrics` every 250ms and each scrape allocates about 2,300 objects, so the ratio reads high there. **Overload:** the concurrency limit drops from 256 when GC slows the chaos run, falls to its floor of 8 when the upstream slows, then settles near 100 while the excess is shed with 503s. **XDP:** the bad-key client gets 20 401s, then its packets are dropped in the kernel. [What each panel shows](docs/guides/observability.md#dashboard-four-panels-each-backing-one-claim).*
+
+How the numbers were measured: [chaos engineering](src/dataplane/README.md#chaos-engineering-zero-allocation-vs-heap-buffers), [load shedding](src/dataplane/README.md#adaptive-load-shedding-aimd), [load testing](#load-testing).
 
 ## Quickstart
 
@@ -89,6 +93,23 @@ done
 ```
 
 Then open Grafana at [localhost:3001](http://localhost:3001) (admin/admin) or Swagger at [localhost:3000/docs](http://localhost:3000/docs) to add tenants and keys. `make infra-down` stops everything. To run the planes natively instead, see [development](docs/guides/development.md).
+
+## Load Testing
+
+`make load-test` drives sustained traffic through the proxy with the bench key from `seed.json` (a 10M-a-minute plan, so requests reach the upstream). The stack must be running (`make infra-up` or `make dev`). Watch it in Grafana while it runs.
+
+```bash
+make load-test                                               # 3000 req/s for 30s, 50 workers
+make load-test QPS=4000 CONCURRENCY=100                      # the first run in the screenshot
+make load-test QPS=4000 CONCURRENCY=100 CHAOS=true           # pooling off on every request (chaos header)
+make load-test QPS=1000 CONCURRENCY=100 UPSTREAM_WAIT=200ms  # slow upstream: load shedding
+```
+
+`QPS`, `DURATION`, `CONCURRENCY`, `CHAOS` and `UPSTREAM_WAIT` (or their `LOAD_TEST_*` names) set the run. The report prints to the terminal and is saved to `docs/benchmark_report.md` (gitignored). Reading it:
+- **Every outcome is counted:** 200, 429, 401/403, other codes (502 when the upstream is unreachable, 503 when shed) and no response, with the first error.
+- **SLOs cover this run only.** The p99s for policy evaluation (< 5ms) and Redis `INCR` (< 10ms), from `infra/prometheus/prometheus-alerts.yaml`, come from `/metrics` scraped before and after the run. An SLO with no samples reads NO DATA and fails the exit code. The Data Plane no longer sends `INCR`, so every run currently ends INCOMPLETE with exit code 1 until the SLOs are replaced ([todo](docs/todo.md)); with `CHAOS=true` the exit code ignores SLOs.
+- **Offered load is honest.** A 1ms pacer works out how many requests are owed. When every worker is busy they count as **Skipped (busy)**, with a warning that the generator, not the Data Plane, is the limit: raise `CONCURRENCY` or lower `QPS`.
+- **Overload section:** 503s seen by the client, the `metergate_overload_shed_total` delta, the concurrency limit's range (sampled only with `UPSTREAM_WAIT`), 2xx goodput and 2xx p99.
 
 ## Local Endpoints
 
@@ -139,7 +160,6 @@ Then open Grafana at [localhost:3001](http://localhost:3001) (admin/admin) or Sw
 | [Testing](docs/guides/testing.md) | What `make test` runs, in-process integration tests, the Linux run, the coverage and escape-analysis gates |
 | [Observability](docs/guides/observability.md) | Logs, metrics and probes, histogram buckets, the four-panel Grafana dashboard |
 | [Operations](docs/guides/operations.md) | Debugging the Linux Data Plane with strace and bpftool; macOS limits for load tests |
-| [Benchmarking](docs/guides/benchmarking.md) | `make load-test`, its options, and how to read the report |
 | [Todo](docs/todo.md) | Known gaps and deferred work |
 
 ## Design Decisions
