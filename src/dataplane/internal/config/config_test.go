@@ -20,6 +20,9 @@ server:
   apiKeyHeader: x-api-key
 proxy:
   upstreamUrl: http://localhost:8000
+cache:
+  l1:
+    apiKeyTtlSeconds: 30
 plans:
   free:
     displayName: Free Tier
@@ -115,7 +118,7 @@ func TestRedisPoolConfigFromEnv(t *testing.T) {
 
 func TestLoadConfig_UpstreamURLEnvOverride(t *testing.T) {
 	yamlPath := filepath.Join(t.TempDir(), "metergate.yml")
-	assert.NoError(t, os.WriteFile(yamlPath, []byte("proxy:\n  upstreamUrl: http://upstream:80\n"), 0644))
+	assert.NoError(t, os.WriteFile(yamlPath, []byte(minimalYAML), 0644))
 
 	t.Setenv("METERGATE_UPSTREAM_URL", "")
 	cfg, err := config.LoadConfig(yamlPath)
@@ -130,10 +133,44 @@ func TestLoadConfig_UpstreamURLEnvOverride(t *testing.T) {
 
 func TestLoadConfig_UpstreamURLEnvSatisfiesRequirement(t *testing.T) {
 	yamlPath := filepath.Join(t.TempDir(), "metergate.yml")
-	assert.NoError(t, os.WriteFile(yamlPath, []byte("proxy:\n  upstreamUrl: \"\"\n"), 0644))
+	assert.NoError(t, os.WriteFile(yamlPath, []byte("proxy:\n  upstreamUrl: \"\"\ncache:\n  l1:\n    apiKeyTtlSeconds: 30\n"), 0644))
 
 	t.Setenv("METERGATE_UPSTREAM_URL", "http://localhost:8000")
 	cfg, err := config.LoadConfig(yamlPath)
 	assert.NoError(t, err)
 	assert.Equal(t, "http://localhost:8000", cfg.Proxy.UpstreamUrl)
+}
+
+const minimalYAML = "proxy:\n  upstreamUrl: http://upstream:80\ncache:\n  l1:\n    apiKeyTtlSeconds: 30\n"
+
+func TestLoadConfig_L1APIKeyTTL(t *testing.T) {
+	yamlPath := filepath.Join(t.TempDir(), "metergate.yml")
+	assert.NoError(t, os.WriteFile(yamlPath, []byte(minimalYAML), 0644))
+
+	t.Run("from the file", func(t *testing.T) {
+		t.Setenv("METERGATE_L1_API_KEY_TTL_SECONDS", "")
+		cfg, err := config.LoadConfig(yamlPath)
+		assert.NoError(t, err)
+		assert.Equal(t, 30, cfg.Cache.L1.ApiKeyTtlSeconds)
+	})
+	t.Run("env overrides the file", func(t *testing.T) {
+		t.Setenv("METERGATE_L1_API_KEY_TTL_SECONDS", "120")
+		cfg, err := config.LoadConfig(yamlPath)
+		assert.NoError(t, err)
+		assert.Equal(t, 120, cfg.Cache.L1.ApiKeyTtlSeconds)
+	})
+	for _, v := range []string{"0", "-5", "30s", "abc"} {
+		t.Run("rejects env "+v, func(t *testing.T) {
+			t.Setenv("METERGATE_L1_API_KEY_TTL_SECONDS", v)
+			_, err := config.LoadConfig(yamlPath)
+			assert.ErrorContains(t, err, "METERGATE_L1_API_KEY_TTL_SECONDS")
+		})
+	}
+	t.Run("rejects a file without it", func(t *testing.T) {
+		t.Setenv("METERGATE_L1_API_KEY_TTL_SECONDS", "")
+		noTTL := filepath.Join(t.TempDir(), "metergate.yml")
+		assert.NoError(t, os.WriteFile(noTTL, []byte("proxy:\n  upstreamUrl: http://upstream:80\n"), 0644))
+		_, err := config.LoadConfig(noTTL)
+		assert.ErrorContains(t, err, "cache.l1.apiKeyTtlSeconds")
+	})
 }

@@ -74,6 +74,7 @@ func New() (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	slog.Info("API key cache", "l1TtlSeconds", cfg.Cache.L1.ApiKeyTtlSeconds)
 	upstream, err := upstreamAddr(cfg.Proxy.UpstreamUrl)
 	if err != nil {
 		return nil, err

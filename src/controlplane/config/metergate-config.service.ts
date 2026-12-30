@@ -6,6 +6,10 @@ import type { MeterGateConfig, PlanLimit } from './metergate-config.types';
 
 const rateUnitSchema = z.enum(['second', 'minute', 'hour']);
 
+// How often the leader rewrites every API key into Redis.
+export const CACHE_SYNC_INTERVAL_SECONDS = 10;
+const L2_TTL_RULE = `must be above the ${String(CACHE_SYNC_INTERVAL_SECONDS)}s sync interval, or keys expire between syncs`;
+
 const configSchema = z.object({
   server: z.object({
     port: z.number().int().positive(),
@@ -24,7 +28,7 @@ const configSchema = z.object({
       configTtlSeconds: z.number().int().positive()
     }),
     l2: z.object({
-      apiKeyTtlSeconds: z.number().int().positive(),
+      apiKeyTtlSeconds: z.number().int().gt(CACHE_SYNC_INTERVAL_SECONDS, L2_TTL_RULE),
       tenantPlanTtlSeconds: z.number().int().positive()
     })
   }),
@@ -63,6 +67,16 @@ export class MeterGateConfigService {
     const path = process.env.METERGATE_CONFIG_PATH ?? 'infra/metergate.yml';
     const raw = load(readFileSync(path, 'utf8'));
     this.config = configSchema.parse(raw) as MeterGateConfig;
+
+    // Platform teams tune this per environment without editing the shared file.
+    const ttl = process.env.METERGATE_L2_API_KEY_TTL_SECONDS;
+    if (ttl) {
+      const seconds = Number(ttl);
+      if (!Number.isInteger(seconds) || seconds <= CACHE_SYNC_INTERVAL_SECONDS) {
+        throw new Error(`METERGATE_L2_API_KEY_TTL_SECONDS ${L2_TTL_RULE}, got "${ttl}"`);
+      }
+      this.config.cache.l2.apiKeyTtlSeconds = seconds;
+    }
   }
 
   get(): MeterGateConfig {

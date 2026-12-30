@@ -1,8 +1,8 @@
 import { Injectable, OnModuleInit, Logger } from '@nestjs/common';
-import { Cron, CronExpression } from '@nestjs/schedule';
+import { Cron } from '@nestjs/schedule';
 import { RedisService } from '../redis/redis.service';
 import { PrismaService } from '../tenants/prisma.service';
-import { MeterGateConfigService } from '../config/metergate-config.service';
+import { CACHE_SYNC_INTERVAL_SECONDS, MeterGateConfigService } from '../config/metergate-config.service';
 
 @Injectable()
 export class CacheSyncService implements OnModuleInit {
@@ -21,12 +21,13 @@ export class CacheSyncService implements OnModuleInit {
     await this.performSync();
   }
 
-  @Cron(CronExpression.EVERY_10_SECONDS)
+  // Every replica fires on the same wall-clock seconds, so one lock decides the leader per round.
+  @Cron(`*/${String(CACHE_SYNC_INTERVAL_SECONDS)} * * * * *`)
   async handleCron(): Promise<void> {
     // Leader Election using Redis SET NX EX
-    // TTL is 5 seconds so if the node dies, the lock is freed quickly.
+    // The lock lasts half an interval, so if the node dies, the lock is freed before the next round.
     const lockKey = 'metergate:sync:lock';
-    const lockAcquired = await this.redis.client.set(lockKey, 'locked', 'EX', 5, 'NX');
+    const lockAcquired = await this.redis.client.set(lockKey, 'locked', 'EX', CACHE_SYNC_INTERVAL_SECONDS / 2, 'NX');
 
     if (lockAcquired !== 'OK') {
       // Failed to acquire lock, meaning another instance is currently syncing.

@@ -150,6 +150,7 @@ Then open Grafana at [localhost:3001](http://localhost:3001) (admin/admin) or Sw
 - **A deliberately small HTTP subset.** HTTP/1.1 keep-alive, GET and POST, bodies up to 1MB; no TLS, HTTP/2 or chunked request bodies. [More](src/dataplane/README.md#http-scope)
 - **User space decides, the kernel drops.** A goroutine counts 401s per IP; an XDP program drops the IPs it blocks. [More](src/dataplane/README.md#xdp-shield-repeat-401-offenders-dropped-in-the-kernel)
 - **Shed before the policy.** The concurrency slot is taken before the quota check, so shed requests use no quota. [More](src/dataplane/README.md#adaptive-load-shedding-aimd)
+- **Key validation fails closed, with tunable TTLs.** A Data Plane trusts a key for its L1 TTL and Redis keeps it for its L2 TTL; past those, an outage gives 401s rather than unchecked keys. [More](docs/guides/architecture.md#failure-boundaries)
 - **The Data Plane never touches PostgreSQL.** It reads keys from Redis and plans from `infra/metergate.yml`. [More](docs/guides/architecture.md#synchronisation-contract-control-plane--data-plane)
 - **Logs to stdout only.** No log files, tracing or log shipper. [More](docs/guides/observability.md#observability-philosophy)
 

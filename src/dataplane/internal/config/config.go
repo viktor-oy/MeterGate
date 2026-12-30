@@ -99,6 +99,19 @@ func LoadConfig(path string) (*MeterGateConfig, error) {
 		return nil, fmt.Errorf("upstreamUrl is required in proxy configuration for fail-fast boot")
 	}
 
+	// Platform teams tune this per environment without editing the shared file.
+	if v := os.Getenv("METERGATE_L1_API_KEY_TTL_SECONDS"); v != "" {
+		ttl, err := strconv.Atoi(v)
+		if err != nil || ttl < 1 {
+			return nil, fmt.Errorf("METERGATE_L1_API_KEY_TTL_SECONDS must be a positive integer, got %q", v)
+		}
+		cfg.Cache.L1.ApiKeyTtlSeconds = ttl
+	}
+	// 0 would send every request off the event loop to Redis.
+	if cfg.Cache.L1.ApiKeyTtlSeconds < 1 {
+		return nil, fmt.Errorf("cache.l1.apiKeyTtlSeconds must be at least 1, got %d", cfg.Cache.L1.ApiKeyTtlSeconds)
+	}
+
 	return &cfg, nil
 }
 

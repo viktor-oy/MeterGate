@@ -19,7 +19,7 @@ integration_test.go   in-process suite, run once per engine the OS has
 
 ## Configuration
 
-Plans, routes, the upstream and cache TTLs come from `infra/metergate.yml` (shared with the Control Plane). Everything else is an environment variable, checked at boot: a bad value stops startup ([fail-fast boot](../../docs/guides/architecture.md#crash-only--fail-fast-data-plane-boot)).
+Plans, routes, the upstream and the key cache TTL come from `infra/metergate.yml` (shared with the Control Plane); some of it can be overridden by env. Everything else is an environment variable, checked at boot: a bad value stops startup ([fail-fast boot](../../docs/guides/architecture.md#crash-only--fail-fast-data-plane-boot)).
 
 | Env var | Default | Meaning |
 |---|---|---|
@@ -29,6 +29,7 @@ Plans, routes, the upstream and cache TTLs come from `infra/metergate.yml` (shar
 | `METERGATE_PORT` | `server.port` from the config, else `8080` | Proxy port. The config's `server.port` is the Control Plane's 3000, so compose and `make dev` set 8080 |
 | `METERGATE_METRICS_PORT` | `6060` | Diagnostics port: probes, metrics, pprof |
 | `METERGATE_UPSTREAM_URL` | `proxy.upstreamUrl` from the config | `http://host[:port]` only |
+| `METERGATE_L1_API_KEY_TTL_SECONDS` | `cache.l1.apiKeyTtlSeconds` (30) | How long a resolved key is trusted before it's re-read from Redis; at least 1. [Tuning and warnings](../../docs/guides/architecture.md#tuning-the-api-key-caches) |
 | `IO_ENGINE` | `auto` | `auto`, `io_uring`, `epoll` or `kqueue` ([I/O engines](#io-engines-own-event-loops-thread-per-core)) |
 | `IO_PIN_CPUS` | `false` | Pin each loop thread to one CPU (Linux) |
 | `SHIELD_IFACE` | off | Interface for the [XDP shield](#xdp-shield-repeat-401-offenders-dropped-in-the-kernel) |

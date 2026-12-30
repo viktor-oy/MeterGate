@@ -54,3 +54,15 @@
 ### Other
 - Redraw the README architecture diagram for the event-loop Data Plane.
 - Rust data plane (v2).
+
+## Rate limiting while the aggregator can't reach Redis
+
+**What happens today.** Every 100ms the aggregator flushes each Data Plane's local counts to Redis (`INCRBY`) and reads back the global sums. If that round trip keeps failing (Redis down or partitioned, or the tick stalls), each Data Plane keeps enforcing with its last known global sums plus its own counts. Those sums belong to the current window, so at the next rollover (1s, 60s or 1h, by the plan's unit) they age out to zero, and from then on each Data Plane only sees its own traffic. With N Data Planes the cluster can admit up to N × limit per window until Redis is back. No counts are lost (unflushed ones are retried every tick), but nothing alerts: `metergate_ratelimit_aggregation_age_seconds` grows, and `/ready` only checks a Redis ping.
+
+The aggregator can't die silently: an unrecovered panic in Go kills the whole process, so the container restarts. A tick can stall, but only as long as go-redis's timeouts (3s per read or write, plus retries), because the tick's context has no deadline of its own.
+
+**Options, cheapest first.** 1 and 2 are small and independent; 3 is what actually bounds the drift.
+1. **Alert on staleness.** Add `RateLimitAggregationStale` (also listed under "Load-test finalization") on `metergate_ratelimit_aggregation_age_seconds`, e.g. above 5s for 1m, so operators learn the limits have gone per-instance. No behaviour change.
+2. **Deadline each tick.** Give `tick` a context timeout of about 1s (10 ticks), so one slow round trip can't hold the aggregator through go-redis's timeouts and retries, and the staleness metric moves sooner. A few lines in `aggregator.go`, plus a test with a Redis that never answers.
+3. **Split the limit while stale.** Each Data Plane heartbeats into Redis (e.g. `SET metergate:dp:{id} EX 5`), and the aggregator counts the live ones each tick. Once the sums are older than a threshold (e.g. 1s), `CheckAndRecord` enforces `limit ÷ last known instance count` on its local counts, so the cluster stays near the limit instead of N × limit. Costs: one more key and a count per tick; a Data Plane that joins during the outage isn't counted; a small limit split many ways needs a floor of 1 per instance, which still lets up to N through. Needs tests for entering and leaving the stale state.
+4. **Fail closed after a bound.** After X seconds without a successful aggregation, refuse (429 or 503) every rate-limited request. Strictest, but it turns a Redis outage into an outage of every limited route; only worth it where overage costs more than downtime.

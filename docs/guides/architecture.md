@@ -23,8 +23,8 @@ The architecture is split into two distinct planes:
 ## Strict Configuration Validation
 
 Both planes read `infra/metergate.yml` at boot and refuse to start on a bad one, rather than silently falling back to defaults:
-- **Control Plane:** a Zod schema covers the whole file (server, proxy, cache TTLs, routes, plans). Anything missing or malformed fails startup with Zod's error. The one default is `shardCount: 1`.
-- **Data Plane:** parses the same file and checks less: every rate unit must be `second`, `minute` or `hour`, and an upstream URL is required (`METERGATE_UPSTREAM_URL` can override it). Its environment is checked too; see [fail-fast boot](#crash-only--fail-fast-data-plane-boot).
+- **Control Plane:** a Zod schema covers the whole file (server, proxy, cache TTLs, routes, plans). Anything missing or malformed fails startup with Zod's error. The one default is `shardCount: 1`. `cache.l2.apiKeyTtlSeconds` must be above the 10s sync interval.
+- **Data Plane:** parses the same file and checks less: every rate unit must be `second`, `minute` or `hour`, an upstream URL is required (`METERGATE_UPSTREAM_URL` can override it), and `cache.l1.apiKeyTtlSeconds` must be at least 1. Its environment is checked too; see [fail-fast boot](#crash-only--fail-fast-data-plane-boot).
 
 ## Two-Tier Quota Aggregation (Redis Off the Request Path)
 
@@ -46,11 +46,35 @@ Each plan in `infra/metergate.yml` declares a `shardCount` (`free: 1`, `starter:
 
 ## Crash-Only / Fail-Fast Data Plane Boot
 
-The Go Data Plane follows a strict Fail-Fast philosophy at startup: an unreachable Redis, a missing `REDIS_HOST` or `METERGATE_KEY_HASH_SECRET`, an invalid setting (`IO_ENGINE`, `IO_PIN_CPUS`, `OVERLOAD_*`, `SHIELD_*`, `REDIS_POOL_SIZE`, ports, upstream URL) or an XDP shield that cannot attach makes the process exit with a descriptive error. Orchestrators then restart or isolate it, rather than it serving traffic half-configured.
+The Go Data Plane follows a strict Fail-Fast philosophy at startup: an unreachable Redis, a missing `REDIS_HOST` or `METERGATE_KEY_HASH_SECRET`, an invalid setting (`IO_ENGINE`, `IO_PIN_CPUS`, `OVERLOAD_*`, `SHIELD_*`, `REDIS_POOL_SIZE`, ports, upstream URL, key cache TTL) or an XDP shield that cannot attach makes the process exit with a descriptive error. Orchestrators then restart or isolate it, rather than it serving traffic half-configured.
 
 At runtime the probes are split (both on the `:6060` port). `GET /health` (liveness) does not touch Redis: rate limiting keeps working through a Redis outage ([two-tier aggregation](#two-tier-quota-aggregation-redis-off-the-request-path)), so restarting the Data Plane would only hurt. `GET /ready` (readiness) pings Redis, since new keys and fresh global sums need it.
 
 ## Failure Boundaries
 
-- **Redis down:** rate limiting carries on with the last known sums plus local counts. Key validation doesn't outlast the in-memory (L1) cache: once a key's entry expires (`cache.l1.apiKeyTtlSeconds`, 30s) its next lookup fails, and requests with that key get a 401 until Redis is back.
-- **Control Plane or PostgreSQL down:** the Data Plane doesn't need either, but nothing refreshes the keys in Redis. They expire after `cache.l2.apiKeyTtlSeconds` (30s), so about a minute later (L2 plus L1 TTL) every key gets a 401. New keys and revocations wait for the next sync.
+Rate limiting runs on memory and rides out a Redis outage. Key validation fails closed: a Data Plane trusts a resolved key only for its L1 TTL, then re-reads it from Redis, and the Redis entry itself expires unless the Control Plane's sync rewrites it. Each layer buys time, then a key it can't confirm gets a 401.
+
+| Event | Keys get a 401 after at most | Until |
+|---|---|---|
+| Redis down | L1 TTL | Redis is back |
+| Control Plane or PostgreSQL down | L2 TTL + L1 TTL | A sync runs again |
+| Key revoked | 10s (next sync) + L1 TTL | For good |
+| Tenant deleted (its keys go with it) | L2 TTL + L1 TTL | For good |
+
+With the defaults (both TTLs 30s): a Redis outage starts failing keys within 30s, and a Control Plane outage within 60s. The Control Plane outage adds the L2 TTL because the Data Plane never talks to it: the last sync wrote each key with a 30s expiry, so the key leaves Redis within 30s, and each Data Plane's in-memory copy, refreshed just before that, lasts up to 30s more. Deletes take the same path, since a deleted key is never removed from Redis; it just stops being rewritten.
+
+During a Redis outage rate limiting carries on with the last known sums plus local counts ([two-tier aggregation](#two-tier-quota-aggregation-redis-off-the-request-path)); `/health` stays up and `/ready` fails.
+
+### Tuning the API Key Caches
+
+Both TTLs trade outage tolerance against how quickly a revoke or delete takes effect, so they are per-environment settings for the platform team. The env var overrides the value in `infra/metergate.yml`; compose passes both through from your shell (`METERGATE_L1_API_KEY_TTL_SECONDS=120 make infra-up`).
+
+| Setting | Read by | Default | Raising it | Lowering it |
+|---|---|---|---|---|
+| `METERGATE_L1_API_KEY_TTL_SECONDS` (`cache.l1.apiKeyTtlSeconds`) | Data Plane | 30 | Rides out longer Redis outages and sends fewer `GET`s, but a revoked or deleted key keeps working on each Data Plane for that much longer | Revokes land sooner, but every active key costs each Data Plane a Redis `GET` per TTL, and the request that triggers it waits on Redis (off the event loop, up to 3s) |
+| `METERGATE_L2_API_KEY_TTL_SECONDS` (`cache.l2.apiKeyTtlSeconds`) | Control Plane | 30 | Rides out longer Control Plane or PostgreSQL outages, but a deleted tenant's keys keep working for that much longer. Revokes are unaffected: the sync rewrites a revoked key within 10s | A deleted tenant's keys stop working sooner, but each key must outlive the gap between syncs (see below) |
+
+> [!WARNING]
+> - **L1 at 1-5s:** Redis load grows with active keys × Data Planes ÷ TTL, and a Redis hiccup turns into 401s within seconds. The Data Plane refuses to start below 1.
+> - **L2 at or below 10s:** keys expire between syncs and fail at random; the Control Plane refuses to start. Below about 30s (3 sync intervals), one slow or missed sync is enough to drop keys.
+> - **Either at hours or more:** that is how long a deleted tenant (L2 + L1) or a revoked key (L1) stays usable. Keep L1 at minutes at most if revocation matters, and raise L2 for Control Plane outages instead: it doesn't delay revokes.
