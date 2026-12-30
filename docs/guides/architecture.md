@@ -1,6 +1,6 @@
 # Architecture
 
-How the two planes split the work, what they share through Redis, and how the Data Plane keeps Redis off the request path. The Data Plane's internals are in [its README](../../src/dataplane/README.md).
+How the two planes split the work, what they share through Redis, and how the Data Plane keeps Redis off the request path. The [system diagram](../../README.md#metergate) at the top of the README shows the whole picture; the Data Plane's internals are in [its README](../../src/dataplane/README.md).
 
 ## Two Planes
 

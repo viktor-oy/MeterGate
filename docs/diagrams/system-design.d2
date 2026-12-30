@@ -1,0 +1,144 @@
+# mise exec -- d2 docs/diagrams/system-design.d2 docs/diagrams/system-design.svg
+
+vars: {
+  d2-config: {
+    layout-engine: tala
+    theme: 0
+    pad: 40
+    sketch: false
+    data: {
+      tala-seeds: [
+        70
+      ]
+    }
+  }
+  d2-legend: {
+    a: "" {class: client; shape: circle; width: 12}
+    b: "" {class: dp; shape: circle; width: 12}
+    a -> b: request path {class: hot}
+    c: "" {class: store; shape: circle; width: 12}
+    d: "" {class: store; shape: circle; width: 12}
+    c -> d: Redis, off the loop {class: redis-io}
+    e: "" {class: cp; shape: circle; width: 12}
+    f: "" {class: cp; shape: circle; width: 12}
+    e -> f: key sync {class: sync}
+    g: "" {class: danger; shape: circle; width: 12}
+    h: "" {class: danger; shape: circle; width: 12}
+    g -> h: shield {class: block}
+    i: "" {class: obs; shape: circle; width: 12}
+    j: "" {class: obs; shape: circle; width: 12}
+    i -> j: metrics {class: metrics}
+  }
+}
+
+classes: {
+  # nodes
+  client: {style: {fill: "#e0f2fe"; stroke: "#0369a1"; font-color: "#0c4a6e"}}
+  dp: {style: {fill: "#e0e7ff"; stroke: "#4338ca"; font-color: "#312e81"}}
+  cp: {style: {fill: "#d1fae5"; stroke: "#047857"; font-color: "#064e3b"}}
+  store: {style: {fill: "#fef3c7"; stroke: "#b45309"; font-color: "#78350f"}}
+  obs: {style: {fill: "#ede9fe"; stroke: "#6d28d9"; font-color: "#4c1d95"}}
+  danger: {style: {fill: "#fee2e2"; stroke: "#b91c1c"; font-color: "#7f1d1d"}}
+  config: {style: {fill: "#f1f5f9"; stroke: "#334155"; font-color: "#1e293b"}}
+  blackbox: {style: {fill: "#ffffff"; stroke: "#64748b"; stroke-dash: 4; font-color: "#475569"}}
+  zone: {style: {fill: "#f8fafc"; stroke: "#94a3b8"; stroke-dash: 3; font-color: "#334155"; bold: true}}
+  note: {shape: text; style: {font-color: "#475569"; italic: true; font-size: 14}}
+
+  # edges
+  hot: {style: {stroke: "#2563eb"; font-color: "#1d4ed8"; stroke-width: 3}}
+  redis-io: {style: {stroke: "#b45309"; font-color: "#92400e"}}
+  sync: {style: {stroke: "#047857"; font-color: "#065f46"}}
+  block: {style: {stroke: "#b91c1c"; font-color: "#991b1b"; stroke-dash: 4}}
+  metrics: {style: {stroke: "#6d28d9"; font-color: "#5b21b6"; stroke-dash: 4}}
+  manual: {style: {stroke: "#334155"; font-color: "#1e293b"}}
+}
+
+direction: down
+
+operator: "operator / IaC\nSwagger, curl" {class: config; shape: person}
+upstream: "your API\nwhoami locally" {class: blackbox}
+
+traffic: "Traffic: decided in memory, never waits on Redis" {
+  class: zone
+  label.near: top-center
+
+  clients: "API clients\nx-api-key or Bearer" {class: client; shape: person}
+  attacker: "client sending\nbad keys" {class: danger; shape: person}
+
+  dp: "Data Plane (Go), N replicas" {
+    class: dp
+    style.multiple: true
+
+    xdp: "XDP shield, in the kernel\ndrops blocked IPs on the proxy port" {class: danger}
+    loops: "event loops, one per CPU\nio_uring · epoll · kqueue\npooled buffers, ~0 allocs/request" {class: dp}
+    aimd: "AIMD limiter\n503 before any quota is spent" {class: dp}
+    policy: "policy\nkey → route → sliding window\n401 · 429" {class: dp}
+    l1: "L1 key cache\nsharded, 30s TTL" {class: dp}
+    counts: "per tenant and route\nlast global sums + local counts\n(atomics)" {class: dp}
+    agg: "aggregator\nevery 100ms, one round trip" {class: dp}
+    detector: "401 detector\n20 in 10s → blocked 1m" {class: danger}
+
+    xdp -> loops: {class: hot}
+    loops -> aimd: {class: hot}
+    aimd -> policy: {class: hot}
+    policy -> l1: key
+    policy -> counts: admit (CAS)
+    agg <-> counts: "swap counts,\nstore sums"
+    policy -> detector: 401 client IP {class: block}
+    detector -> xdp: blocklist (BPF map) {class: block}
+  }
+
+  clients -> dp.xdp: "HTTP/1.1, keep-alive" {class: hot}
+  attacker -> dp.xdp: "after 20 × 401:\ndropped" {class: block}
+}
+
+redis: "Redis (L2): state shared by the replicas" {
+  class: zone
+  label.near: bottom-center
+
+  keys: "metergate:cache:apikey:{hash}\ntenant · plan · revoked, 30s TTL" {class: store; shape: cylinder}
+  rate: "metergate:rate:{tenant}:{route}:{window}:{salt}\nsalt shards per plan" {class: store; shape: cylinder}
+}
+
+mgmt: "Management: source of truth, off the traffic path" {
+  class: zone
+  label.near: bottom-center
+
+  cp: "Control Plane (NestJS), N replicas" {
+    class: cp
+    style.multiple: true
+
+    rest: "REST\n/tenants · /api-keys\nSwagger at /docs" {class: cp}
+    sync: "cache sync, every 10s\none replica at a time (Redis lock)" {class: cp}
+  }
+
+  pg: "PostgreSQL\ntenants · hashed API keys" {class: store; shape: cylinder}
+
+  cp.rest -> pg: Prisma {class: manual}
+  cp.sync -> pg: read keys {class: sync}
+}
+
+obs: "Observability" {
+  class: zone
+  label.near: top-center
+
+  prom: "Prometheus\nscrapes every 5s" {class: obs}
+  grafana: "Grafana :3001\nlatency · allocations · overload · XDP" {class: obs}
+
+  grafana -> prom: {class: metrics}
+}
+
+traffic.dp.policy -> upstream: "admitted: proxied\non a keep-alive pool" {class: hot}
+
+traffic.dp.l1 -> redis.keys: "miss: one GET\noff the loop (3s)" {class: redis-io}
+traffic.dp.agg -> redis.rate: "INCRBY delta,\nGET every shard" {class: redis-io}
+
+operator -> mgmt.cp.rest: tenants, keys {class: manual}
+mgmt.cp.sync -> redis.keys: rewrite every key {class: sync}
+
+obs.prom -> traffic.dp: "scrape :6060/metrics" {class: metrics}
+
+note: "A request never waits on Redis: limits come from in-memory counts that the replicas merge through Redis every 100ms, and the only Redis call a request can cause is an L1 miss, made off the event loop.\nBoth planes read infra/metergate.yml (plans, routes, upstream) at boot; tenants and keys live in PostgreSQL." {
+  class: note
+  near: bottom-center
+}

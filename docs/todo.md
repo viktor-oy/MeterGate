@@ -53,7 +53,6 @@
 - Chaos header: strip or disable `X-MeterGate-Chaos-Disable-Zero-Alloc` in production builds.
 
 ### Other
-- Redraw the README architecture diagram for the event-loop Data Plane.
 - Rust data plane (v2).
 
 ## Rate limiting while the aggregator can't reach Redis

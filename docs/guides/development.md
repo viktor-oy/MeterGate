@@ -1,6 +1,6 @@
 # Development
 
-MeterGate uses `.mise.toml` to strictly lock development tooling versions. `make install` sets up a fresh machine: it installs the pinned `mise` CLI if it's missing (into `~/.local/bin`), then Go 1.27.1 and Node.js 24.24.0, then the npm and Go modules. Docker (Colima or Docker Desktop) is the only other requirement.
+MeterGate uses `.mise.toml` to strictly lock development tooling versions. `make install` sets up a fresh machine: it installs the pinned `mise` CLI if it's missing (into `~/.local/bin`), then Go 1.27.1, Node.js 24.24.0 and D2 0.12.1 (diagrams only), then the npm and Go modules. Docker (Colima or Docker Desktop) is the only other requirement.
 
 ## Deterministic Development Environment (`mise`)
 
@@ -52,3 +52,13 @@ IO_ENGINE=kqueue OVERLOAD_MAX_INFLIGHT= make dev
   *(Note: You can use the Swagger UI to interactively test the system by dynamically provisioning new Tenants and API Keys).*
 - **OpenAPI JSON:** [http://localhost:3000/docs-json](http://localhost:3000/docs-json)
 - **GraphQL Playground:** [http://localhost:3000/graphql](http://localhost:3000/graphql)
+
+## Diagrams
+
+The README's system design is hand-written D2: `docs/diagrams/system-design.d2`. Edit it, then run the command on its first line to re-render the SVG next to it:
+
+```bash
+mise exec -- d2 docs/diagrams/system-design.d2 docs/diagrams/system-design.svg
+```
+
+Commit both files; nothing checks they're in sync. The layout is TALA with a fixed seed (`tala-seeds`), so the same source gives the same picture. TALA doesn't route edges around zone titles, so a change can put a line through one: try other seeds before restructuring.

@@ -6,45 +6,7 @@ An API gateway that meters requests and enforces per-tenant rate limits, with Re
 
 MeterGate splits management from traffic. A NestJS **Control Plane** keeps tenants and API keys in PostgreSQL and publishes them to Redis. A Go **Data Plane** proxies traffic on its own event loops (io_uring, epoll or kqueue), checks each key and rate limit from memory, and merges its counts with the other replicas' through Redis every 100ms.
 
-## System Architecture
-
-```mermaid
-graph TB
-    subgraph "Docker Compose Cluster"
-        subgraph "Sample App"
-            WEB["React Client<br/>(sample-app/web)"]
-            API["Laravel GraphQL API<br/>(sample-app/api)"]
-        end
-
-        subgraph "MeterGate Control Plane (NestJS)"
-            SWAGGER["/docs — OpenAPI REST<br/>(DevOps & IaC)"]
-            GQL["/graphql — GraphQL Playground<br/>(Dashboard Queries)"]
-            CRUD["Tenant / Key / Plan CRUD"]
-            PG["PostgreSQL<br/>(Source of Truth)"]
-            SYNC["State Sync Publisher"]
-        end
-
-        subgraph "MeterGate Data Plane (Go)"
-            HANDLER["net/http Handler<br/>Proxy & /v1/check"]
-            POLICY["Policy Engine<br/>(Zero-Alloc Hot Path)"]
-            L1["L1 Sharded Map"]
-            RL["Rate Limiter<br/>(atomic counters + Redis)"]
-        end
-
-        REDIS["Redis<br/>(L2 Cache + Rate Limits)"]
-
-        WEB -- "Proxy Mode" --> HANDLER
-        HANDLER --> POLICY
-        POLICY --> L1
-        POLICY --> RL
-        RL --> REDIS
-        SYNC --> REDIS
-        CRUD --> PG
-        HANDLER -- "Proxy Forward" --> API
-    end
-```
-
-*The diagram predates the event-loop Data Plane and is being redrawn; the [Data Plane README](src/dataplane/README.md) describes the current design.*
+![MeterGate system design](docs/diagrams/system-design.svg)
 
 ## Highlights
 
@@ -196,6 +158,7 @@ Settings that are fine for local work and wrong for production, and what the tes
 | Storage | PostgreSQL 17.4; Redis 7.4.2 |
 | Observability | Prometheus 2.54.1; Grafana 11.2.0; `slog` JSON logs |
 | Dev and test | mise; Docker Compose; `traefik/whoami` v1.12.0; Jest 30.2.0; testify |
+| Docs | D2 0.12.1 for the diagram, Markdown everywhere else |
 
 ## Repository Layout
 
@@ -206,7 +169,7 @@ prisma/             schema, migrations, seed script
 infra/              compose files, metergate.yml, Prometheus, Grafana
 scripts/            dev.sh, the load test, the docs link checker
 tests/              Control Plane unit and integration tests, the smoke test
-docs/               guides and the todo list
+docs/               guides, the todo list, the README diagram (D2 source + SVG) and screenshot
 seed.json           demo tenants and their API keys
 ```
 
