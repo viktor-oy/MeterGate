@@ -1,6 +1,6 @@
 # Development
 
-MeterGate uses `.mise.toml` to strictly lock development tooling versions. `make install` sets up a fresh machine: it installs the pinned `mise` CLI if it's missing (into `~/.local/bin`), then Go 1.27.1 and Node.js 20.11.0, then the npm and Go modules. Docker (Colima or Docker Desktop) is the only other requirement.
+MeterGate uses `.mise.toml` to strictly lock development tooling versions. `make install` sets up a fresh machine: it installs the pinned `mise` CLI if it's missing (into `~/.local/bin`), then Go 1.27.1 and Node.js 24.24.0, then the npm and Go modules. Docker (Colima or Docker Desktop) is the only other requirement.
 
 ## Deterministic Development Environment (`mise`)
 

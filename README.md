@@ -72,7 +72,7 @@ How they were measured: [chaos engineering](src/dataplane/README.md#chaos-engine
 You need Docker (Colima or Docker Desktop), `make`, `git` and `curl`. `make install` brings the rest: a pinned [mise](https://mise.jdx.dev), Go, Node.js and the project's modules.
 
 ```bash
-make install    # pinned mise, Go 1.27.1, Node.js 20.11.0, npm and Go modules
+make install    # pinned mise, Go 1.27.1, Node.js 24.24.0, npm and Go modules
 make infra-up   # Postgres, Redis, both planes, a whoami upstream, Prometheus and Grafana
 ```
 
@@ -171,7 +171,7 @@ Settings that are fine for local work and wrong for production, and what the tes
 | Layer | Choice |
 |---|---|
 | Data Plane | Go 1.27.1; go-redis v9.22.0; fasthttp v1.74.0 (header parser only); cilium/ebpf v0.22.0 (bpf2go, clang-14); client_golang v1.24.1; golang-lru v2.0.7; yaml.v3 |
-| Control Plane | NestJS 11.1.9 on Node.js (20.11.0 natively via mise, 24.11.1 in the image); Prisma 6.19.0; Apollo GraphQL; ioredis 5.8.2; Zod 4.1.12 |
+| Control Plane | NestJS 11.1.9 on Node.js 24.24.0; Prisma 6.19.0; Apollo GraphQL; ioredis 5.8.2; Zod 4.1.12 |
 | Storage | PostgreSQL 17.4; Redis 7.4.2 |
 | Observability | Prometheus 2.54.1; Grafana 11.2.0; `slog` JSON logs |
 | Dev and test | mise; Docker Compose; `traefik/whoami` v1.12.0; Jest 30.2.0; testify |

@@ -5,8 +5,8 @@
   "description": "Billing-ready API usage metering and quota enforcement demo.",
   "license": "MIT",
   "engines": {
-    "node": "24.11.1",
-    "npm": "11.6.2"
+    "node": "24.24.0",
+    "npm": "11.21.3"
   },
   "scripts": {
     "build": "nest build",
